@@ -31,9 +31,10 @@
 #include "matfilewriter.h"
 #include "psthplot.h"
 
-PSTHPlot::PSTHPlot(SystemState* state_, QWidget *parent) :
+PSTHPlot::PSTHPlot(SystemState* state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent) :
     QWidget(parent),
-    state(state_)
+    state(state_),
+    discriminatorStore(discriminatorStore_)
 {
     setBackgroundRole(QPalette::Window);
     setAutoFillBackground(true);
@@ -49,6 +50,9 @@ PSTHPlot::PSTHPlot(SystemState* state_, QWidget *parent) :
     numTrials = 0;
     maxValueHistogram = 0.0;
     rasterPlotWidth = 1;
+    category = SpikeDiscriminator::AllSpikesCategory;
+
+    connect(discriminatorStore, SIGNAL(boxesChanged(QString)), this, SLOT(discriminatorBoxesChanged(QString)));
 
     image = QImage(size(), QImage::Format_ARGB32_Premultiplied);
 
@@ -110,11 +114,29 @@ void PSTHPlot::resetPSTH()
 
     spikeTrainQueue.clear();
     digitalWaveformQueue.clear();
+    classifier.reset();
 
     calculateHistogram();
 
     rasterImage = QImage(QSize(rasterPlotWidth, maxNumTrials), QImage::Format_ARGB32_Premultiplied);
     rasterImage.fill(Qt::black);
+}
+
+void PSTHPlot::setCategory(int category_)
+{
+    category = qBound(0, category_, SpikeDiscriminator::NumCategories - 1);
+    rasterImage.fill(Qt::black);
+    redrawRasterImage();
+    calculateHistogram();
+    update();
+}
+
+// Trials recorded so far were classified with the previous boxes, so restart when this channel's boxes change.
+void PSTHPlot::discriminatorBoxesChanged(const QString& channelName)
+{
+    if (channelName.toStdString() != waveName) return;
+    resetPSTH();
+    update();
 }
 
 void PSTHPlot::adjustRasterPlotWidth(int width)
@@ -181,7 +203,7 @@ void PSTHPlot::calculateHistogram()
         int histIndex = 0;
         for (int t = 0; t < numTStepsTotal(); t += numTStepsPerBin()) {
             for (int tt = 0; tt < numTStepsPerBin(); ++tt) {
-                if (currentRaster[t + tt] != 0) ++histogram[histIndex];
+                if (inCategory(currentRaster[t + tt])) ++histogram[histIndex];
             }
             ++histIndex;
         }
@@ -221,11 +243,15 @@ void PSTHPlot::keyPressEvent(QKeyEvent* event)
     }
 }
 
+// Spikes are classified into units once the data after them has arrived (see SpikeCategoryClassifier), so spikes
+// and trigger samples are both taken from the classified window, which lags the newest data by
+// SpikeDiscriminator::SamplesPostDetect samples and keeps them aligned.
 bool PSTHPlot::updateWaveforms(WaveformFifo* waveformFifo, int numSamples)
 {
-    if (!waveformFifo->gpuWaveformPresent(waveName + "|SPK")) return false;
-    uint16_t* spikeTrain = waveformFifo->getDigitalWaveformPointer(waveName + "|SPK");
-    if (!spikeTrain) return false;
+    const double tStepMsec = 1000.0 / state->sampleRate->getNumericValue();
+    int tBegin, tEnd;
+    if (!classifier.classifyNextWindow(waveformFifo, waveName, discriminatorStore->discriminator(waveName), tStepMsec,
+                                       numSamples, tBegin, tEnd, spikeCategories)) return false;
 
     QString triggerChannelName = state->digitalTriggerPSTH->getValueString();
     bool useAnalogTrigger = triggerChannelName.left(1).toUpper() == "A";
@@ -233,21 +259,21 @@ bool PSTHPlot::updateWaveforms(WaveformFifo* waveformFifo, int numSamples)
 
     if (!useAnalogTrigger) {  // Use digital trigger
         uint16_t* digitalInWaveform = waveformFifo->getDigitalWaveformPointer("DIGITAL-IN-WORD");
-        for (int t = 0; t < numSamples; ++t) {
+        for (int t = tBegin; t < tEnd; ++t) {
             digitalWaveformQueue.push_back(waveformFifo->getDigitalData(WaveformFifo::ReaderDisplay, digitalInWaveform, t));
         }
         triggerMask = 0x01u << (int)state->digitalTriggerPSTH->getNumericValue();
     } else {  // Use analog trigger
         float* analogInWaveform = waveformFifo->getAnalogWaveformPointer(triggerChannelName.toStdString());
         float logicThreshold = (float)state->triggerAnalogVoltageThreshold->getValue();
-        for (int t = 0; t < numSamples; ++t) {
+        for (int t = tBegin; t < tEnd; ++t) {
             digitalWaveformQueue.push_back(waveformFifo->getAnalogDataAsDigital(WaveformFifo::ReaderDisplay,
                                                                                 analogInWaveform, t, logicThreshold));
         }
     }
 
-    for (int t = 0; t < numSamples; ++t) {
-        spikeTrainQueue.push_back(waveformFifo->getDigitalData(WaveformFifo::ReaderDisplay, spikeTrain, t));
+    for (int t = tBegin; t < tEnd; ++t) {
+        spikeTrainQueue.push_back(spikeCategories[t - tBegin]);
     }
 
     bool risingEdge = state->triggerPolarityPSTH->getValue() == "Rising";
@@ -300,15 +326,15 @@ void PSTHPlot::addNewRaster(int timeIndex)
     timeIndex -= numTStepsPreTrigger();
     std::vector<uint8_t>& currentRaster = rasters[numTrials];
     for (int t = 0; t < numTStepsTotal(); ++t) {
-        currentRaster[t] = (spikeTrainQueue[timeIndex + t]) ? 1u : 0u;
+        currentRaster[t] = (uint8_t) spikeTrainQueue[timeIndex + t];
         triggerWaveform[t] = digitalWaveformQueue[t];
     }
 
     // Also add new raster to raster image.
     CoordinateTranslator1D ct(0, rasterPlotWidth, 0, numTStepsTotal());
     for (int t = 0; t < numTStepsTotal(); ++t) {
-        if (currentRaster[t]) {
-            rasterImage.setPixelColor(ct.screenFromReal(t), numTrials, Qt::white);
+        if (inCategory(currentRaster[t])) {
+            rasterImage.setPixelColor(ct.screenFromReal(t), numTrials, SpikeDiscriminator::categoryColor(currentRaster[t]));
         }
     }
 
@@ -337,8 +363,8 @@ void PSTHPlot::redrawRasterImage()
         std::vector<uint8_t>& currentRaster = rasters[trial];
         CoordinateTranslator1D ct(0, rasterPlotWidth, 0, numTStepsTotal());
         for (int t = 0; t < numTStepsTotal(); ++t) {
-            if (currentRaster[t]) {
-                rasterImage.setPixelColor(ct.screenFromReal(t), trial, Qt::white);
+            if (inCategory(currentRaster[t])) {
+                rasterImage.setPixelColor(ct.screenFromReal(t), trial, SpikeDiscriminator::categoryColor(currentRaster[t]));
             }
         }
     }
@@ -468,8 +494,8 @@ void PSTHPlot::paintEvent(QPaintEvent* /* event */)
     painter.setPen(Qt::white);
     painter.drawRect(rasterFrame);
     QString fullName = state->signalSources->getNativeAndCustomNames(waveName);
-    plotDecorator.writeLabel(fullName, rasterFrame.left() + 2, rasterFrame.top() - 1,
-                             Qt::AlignLeft | Qt::AlignBottom);
+    plotDecorator.writeLabel(fullName + " - " + SpikeDiscriminator::categoryName(category),
+                             rasterFrame.left() + 2, rasterFrame.top() - 1, Qt::AlignLeft | Qt::AlignBottom);
     plotDecorator.writeLabel(QString::number(numTrials) + ((numTrials == 1) ? " trial" : " trials"),
                              rasterFrame.right() - 2, rasterFrame.top() - 1, Qt::AlignRight | Qt::AlignBottom);
     CoordinateTranslator ctRaster(rasterFrame.adjusted(1, 1, 0, 0),
@@ -501,7 +527,8 @@ void PSTHPlot::paintEvent(QPaintEvent* /* event */)
     if (maxValueHistogram > 0.0) {
         QPainter histPainter(&histogramImage);
         CoordinateTranslator1D ctHistImage(histogramFrame.height(), 0, 0, yMax);
-        histPainter.setPen(QColor(100, 149, 237));
+        histPainter.setPen((category >= 1 && category <= SpikeDiscriminator::NumUnits) ?
+                               SpikeDiscriminator::unitColor(category) : QColor(100, 149, 237));
         for (int i = 0; i < (int) histogram.size(); ++i) {
             histPainter.drawLine(i, histogramFrame.height(), i, ctHistImage.screenFromReal(histogram[i]));
         }
@@ -589,6 +616,7 @@ bool PSTHPlot::saveMatFile(const QString& fileName) const
 
     QString fullName = state->signalSources->getNativeAndCustomNames(waveName);
     matFileWriter.addString("waveform_name", fullName);
+    matFileWriter.addString("unit", SpikeDiscriminator::categoryName(category));
     matFileWriter.addRealScalar("sample_rate", state->sampleRate->getNumericValue());
     matFileWriter.addRealScalar("bin_size", binSize);
     matFileWriter.addRealScalar("num_trials", numTrials);
@@ -597,20 +625,17 @@ bool PSTHPlot::saveMatFile(const QString& fileName) const
     matFileWriter.addString("HOW_TO_PLOT_HISTOGRAM",
                             "bar(t_bins,avg_firing_rate,1);");
 
+    // Rasters are saved as 1 (spike of the selected category) or 0, as before unit selection existed.
     QString rastersName = "rasters";
-    if (numTrials == maxNumTrials) {
-        matFileWriter.addUInt8SparseArray(rastersName, rasters);
-    } else {
-        std::vector<std::vector<uint8_t> > rastersSave;
-        rastersSave.resize(numTrials);
-        for (int trial = 0; trial < numTrials; ++trial) {
-            rastersSave[trial].resize(numTStepsTotal());
-            for (int t = 0; t < numTStepsTotal(); ++t) {
-                rastersSave[trial][t] = rasters[trial][t];
-            }
+    std::vector<std::vector<uint8_t> > rastersSave;
+    rastersSave.resize(numTrials);
+    for (int trial = 0; trial < numTrials; ++trial) {
+        rastersSave[trial].resize(numTStepsTotal());
+        for (int t = 0; t < numTStepsTotal(); ++t) {
+            rastersSave[trial][t] = inCategory(rasters[trial][t]) ? 1u : 0u;
         }
-        matFileWriter.addUInt8SparseArray(rastersName, rastersSave);
     }
+    matFileWriter.addUInt8SparseArray(rastersName, rastersSave);
     matFileWriter.transposeLastElement();
 
     std::vector<float> trials(numTrials);
@@ -640,7 +665,7 @@ bool PSTHPlot::saveCsvFile(QString fileName) const
     }
     QTextStream outStream(&csvFile);
 
-    outStream << "Peri-stimulus time (msec),Average firing rate (spikes/s)" << EndOfLine;
+    outStream << "Peri-stimulus time (msec),Average firing rate (spikes/s) (" << SpikeDiscriminator::categoryName(category) << ")" << EndOfLine;
     for (int i = 0; i < (int) histogram.size(); ++i) {
         outStream << histogramTScale[i] << "," << histogram[i] << EndOfLine;
     }

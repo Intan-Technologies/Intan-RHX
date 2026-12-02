@@ -40,17 +40,21 @@
 #include "plotutilities.h"
 #include "waveformfifo.h"
 #include "rhxglobals.h"
+#include "spikediscriminator.h"
 
 class ISIPlot : public QWidget
 {
     Q_OBJECT
 public:
-    explicit ISIPlot(SystemState* state_, QWidget *parent = nullptr);
+    ISIPlot(SystemState* state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent = nullptr);
 
     void setWaveform(const std::string& waveName_);
     QString getWaveform() const { return QString::fromStdString(waveName); }
     bool updateWaveforms(WaveformFifo* waveformFifo, int numSamples);
     void resetISI();
+
+    // Spike category shown and saved: SpikeDiscriminator::AllSpikesCategory, a unit, or UnsortedCategory.
+    void setCategory(int category_);
 
     bool saveMatFile(const QString& fileName) const;
     bool saveCsvFile(QString fileName) const;
@@ -61,6 +65,7 @@ public:
 
 public slots:
     void updateFromState();
+    void discriminatorBoxesChanged(const QString& channelName);
 
 protected:
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -70,13 +75,25 @@ protected:
 
 private:
     SystemState* state;
+    SpikeDiscriminatorStore* discriminatorStore;
     std::string waveName;
 
-    std::vector<int> isiCount;
+    // ISI counts for every spike category (all non-artifact spikes, each unit, unsorted), accumulated together so
+    // the displayed category can be switched without losing data. ISIs are between consecutive spikes of a category.
+    struct ISIAccumulator
+    {
+        std::vector<int> isiCount;
+        int largestISIrecorded;
+        int numISIsRecorded;
+        bool haveLastSpike;
+        uint32_t lastTimeStamp;
+    };
+    std::vector<ISIAccumulator> accumulators;
+    int category;
+    SpikeCategoryClassifier classifier;
+    std::vector<uint8_t> spikeCategories;
+
     std::vector<float> timeScaleISI;
-    int largestISIrecorded;
-    int numISIsRecorded;
-    uint32_t lastTimeStamp;
 
     std::vector<float> histogram;
     std::vector<float> histogramTScale;
@@ -99,6 +116,7 @@ private:
     int numTStepsPerBin() const { return qRound(binSize * state->sampleRate->getNumericValue() / 1000.0); }
     void calculateHistogram();
     void calculateISIStatistics();
+    void addSpike(ISIAccumulator& accumulator, uint32_t timeStamp) const;
 };
 
 #endif // ISIPLOT_H

@@ -32,9 +32,10 @@
 #include "matfilewriter.h"
 #include "isiplot.h"
 
-ISIPlot::ISIPlot(SystemState* state_, QWidget *parent) :
+ISIPlot::ISIPlot(SystemState* state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent) :
     QWidget(parent),
-    state(state_)
+    state(state_),
+    discriminatorStore(discriminatorStore_)
 {
     setBackgroundRole(QPalette::Window);
     setAutoFillBackground(true);
@@ -47,18 +48,26 @@ ISIPlot::ISIPlot(SystemState* state_, QWidget *parent) :
     binSize = 1;
     maxValueHistogram = 0.0;
     minNonZeroValueHistogram = 1.0;
-    numISIsRecorded = 0;
-    lastTimeStamp = 0u;
     isiMean = 0.0;
     isiStdDev = 0.0;
 
     const int maxNumSecondsToRecordISI = 1;
-    isiCount.resize(qCeil(maxNumSecondsToRecordISI * state->sampleRate->getNumericValue()), 0);
-    largestISIrecorded = 0;
-    timeScaleISI.resize(isiCount.size());
-    for (int t = 0; t < (int) isiCount.size(); ++t) {
+    const int isiCountSize = qCeil(maxNumSecondsToRecordISI * state->sampleRate->getNumericValue());
+    accumulators.resize(SpikeDiscriminator::NumCategories);
+    for (ISIAccumulator& accumulator : accumulators) {
+        accumulator.isiCount.assign(isiCountSize, 0);
+        accumulator.largestISIrecorded = 0;
+        accumulator.numISIsRecorded = 0;
+        accumulator.haveLastSpike = false;
+        accumulator.lastTimeStamp = 0u;
+    }
+    category = SpikeDiscriminator::AllSpikesCategory;
+    timeScaleISI.resize(isiCountSize);
+    for (int t = 0; t < isiCountSize; ++t) {
         timeScaleISI[t] = 1000.0F * (float) t / (float) state->sampleRate->getNumericValue();
     }
+
+    connect(discriminatorStore, SIGNAL(boxesChanged(QString)), this, SLOT(discriminatorBoxesChanged(QString)));
 
     image = QImage(size(), QImage::Format_ARGB32_Premultiplied);
 
@@ -89,15 +98,35 @@ void ISIPlot::updateFromState()
 
 void ISIPlot::resetISI()
 {
-    fill(isiCount.begin(), isiCount.end(), 0);
-    largestISIrecorded = 0;
-    numISIsRecorded = 0;
-    lastTimeStamp = 0u;
+    for (ISIAccumulator& accumulator : accumulators) {
+        fill(accumulator.isiCount.begin(), accumulator.isiCount.end(), 0);
+        accumulator.largestISIrecorded = 0;
+        accumulator.numISIsRecorded = 0;
+        accumulator.haveLastSpike = false;
+        accumulator.lastTimeStamp = 0u;
+    }
+    classifier.reset();
     isiMean = 0.0;
     isiStdDev = 0.0;
 
     calculateHistogram();
     calculateISIStatistics();
+}
+
+void ISIPlot::setCategory(int category_)
+{
+    category = qBound(0, category_, SpikeDiscriminator::NumCategories - 1);
+    calculateHistogram();
+    calculateISIStatistics();
+    update();
+}
+
+// Spikes counted so far were classified with the previous boxes, so restart when this channel's boxes change.
+void ISIPlot::discriminatorBoxesChanged(const QString& channelName)
+{
+    if (channelName.toStdString() != waveName) return;
+    resetISI();
+    update();
 }
 
 void ISIPlot::calculateHistogram()
@@ -112,20 +141,21 @@ void ISIPlot::calculateHistogram()
     }
     maxValueHistogram = 0.0;
     minNonZeroValueHistogram = 1.0;
-    if (largestISIrecorded == 0) return;
+    const ISIAccumulator& accumulator = accumulators[category];
+    if (accumulator.largestISIrecorded == 0) return;
 
     // Calculate new histogram
     int t = 0;
     for (int i = 0; i < (int) histogram.size(); ++i) {
         for (int tt = 0; tt < numTStepsPerBin(); ++tt) {
-            histogram[i] += (float) isiCount[t + tt];
+            histogram[i] += (float) accumulator.isiCount[t + tt];
         }
         t += numTStepsPerBin();
     }
 
     // Divide ISI count in each bin by total number of ISIs to get probability
     for (int i = 0; i < (int) histogram.size(); ++i) {
-        histogram[i] /= (float) numISIsRecorded;
+        histogram[i] /= (float) accumulator.numISIsRecorded;
     }
 
     // Find maximum value of histogram
@@ -139,6 +169,10 @@ void ISIPlot::calculateHistogram()
 
 void ISIPlot::calculateISIStatistics()
 {
+    const ISIAccumulator& accumulator = accumulators[category];
+    const std::vector<int>& isiCount = accumulator.isiCount;
+    const int numISIsRecorded = accumulator.numISIsRecorded;
+    const int largestISIrecorded = accumulator.largestISIrecorded;
     if (numISIsRecorded == 0) {
         isiMean = 0.0;
         isiStdDev = 0.0;
@@ -186,27 +220,37 @@ void ISIPlot::keyPressEvent(QKeyEvent* event)
     }
 }
 
+void ISIPlot::addSpike(ISIAccumulator& accumulator, uint32_t timeStamp) const
+{
+    if (accumulator.haveLastSpike) {
+        int newISI = (int)((int64_t)timeStamp - (int64_t)accumulator.lastTimeStamp);
+        if ((newISI < (int) accumulator.isiCount.size()) && (newISI > 0)) {
+            ++accumulator.isiCount[newISI];
+            ++accumulator.numISIsRecorded;
+            if (newISI > accumulator.largestISIrecorded) accumulator.largestISIrecorded = newISI;
+        }
+    }
+    accumulator.lastTimeStamp = timeStamp;
+    accumulator.haveLastSpike = true;
+}
+
+// Spikes flagged as likely artifacts are not counted. Spikes are classified into units once the data after them
+// has arrived (see SpikeCategoryClassifier), so the ISI lags the newest data by SpikeDiscriminator::SamplesPostDetect.
 bool ISIPlot::updateWaveforms(WaveformFifo *waveformFifo, int numSamples)
 {
-    if (!waveformFifo->gpuWaveformPresent(waveName + "|SPK")) return false;
-    uint16_t* spikeTrain = waveformFifo->getDigitalWaveformPointer(waveName + "|SPK");
-    if (!spikeTrain) return false;
+    const double tStepMsec = 1000.0 / state->sampleRate->getNumericValue();
+    int tBegin, tEnd;
+    if (!classifier.classifyNextWindow(waveformFifo, waveName, discriminatorStore->discriminator(waveName), tStepMsec,
+                                       numSamples, tBegin, tEnd, spikeCategories)) return false;
 
     bool foundNewSpikes = false;
-    for (int t = 0; t < numSamples; ++t) {
-        if (waveformFifo->getDigitalData(WaveformFifo::ReaderDisplay, spikeTrain, t) != 0) {
-            foundNewSpikes = true;
-            uint32_t newTimeStamp = waveformFifo->getTimeStamp(WaveformFifo::ReaderDisplay, t);
-            if (lastTimeStamp != 0u) {
-                int newISI = (int)((int64_t)newTimeStamp - (int64_t)lastTimeStamp);
-                if ((newISI < (int) isiCount.size()) && (newISI > 0)) {
-                    ++isiCount[newISI];
-                    ++numISIsRecorded;
-                    if (newISI > largestISIrecorded) largestISIrecorded = newISI;
-                }
-            }
-            lastTimeStamp = newTimeStamp;
-        }
+    for (int t = tBegin; t < tEnd; ++t) {
+        const int spikeCategory = spikeCategories[t - tBegin];
+        if (spikeCategory == 0) continue;  // No spike, or a likely artifact.
+        foundNewSpikes = true;
+        uint32_t newTimeStamp = waveformFifo->getTimeStamp(WaveformFifo::ReaderDisplay, t);
+        addSpike(accumulators[SpikeDiscriminator::AllSpikesCategory], newTimeStamp);
+        addSpike(accumulators[spikeCategory], newTimeStamp);
     }
     if (foundNewSpikes) {
         calculateHistogram();
@@ -271,7 +315,8 @@ void ISIPlot::paintEvent(QPaintEvent* /* event */)
 
     if (maxValueHistogram > 0.0) {
         QPainter histPainter(&histogramImage);
-        histPainter.setPen(QColor(100, 149, 237));
+        histPainter.setPen((category >= 1 && category <= SpikeDiscriminator::NumUnits) ?
+                               SpikeDiscriminator::unitColor(category) : QColor(100, 149, 237));
         if (!yAxisLog) {
             CoordinateTranslator1D ctHistImage(histogramFrame.height(), 0, 0, yMax);
             for (int i = 0; i < (int) histogram.size(); ++i) {
@@ -294,8 +339,9 @@ void ISIPlot::paintEvent(QPaintEvent* /* event */)
     painter.setPen(Qt::white);
     painter.drawRect(histogramFrame);
     QString fullName = state->signalSources->getNativeAndCustomNames(waveName);
-    plotDecorator.writeLabel(fullName, histogramFrame.left() + 2, histogramFrame.top() - 1,
-                             Qt::AlignLeft | Qt::AlignBottom);
+    plotDecorator.writeLabel(fullName + " - " + SpikeDiscriminator::categoryName(category),
+                             histogramFrame.left() + 2, histogramFrame.top() - 1, Qt::AlignLeft | Qt::AlignBottom);
+    const int numISIsRecorded = accumulators[category].numISIsRecorded;
 
     int x1 = histogramFrame.right() - 2;
     int y1 = histogramFrame.top() - 1;
@@ -374,9 +420,10 @@ bool ISIPlot::saveMatFile(const QString& fileName) const
 
     QString fullName = state->signalSources->getNativeAndCustomNames(waveName);
     matFileWriter.addString("waveform_name", fullName);
+    matFileWriter.addString("unit", SpikeDiscriminator::categoryName(category));
     matFileWriter.addRealScalar("sample_rate", state->sampleRate->getNumericValue());
     matFileWriter.addRealScalar("bin_size", binSize);
-    matFileWriter.addRealScalar("num_ISIs_recorded", numISIsRecorded);
+    matFileWriter.addRealScalar("num_ISIs_recorded", accumulators[category].numISIsRecorded);
     matFileWriter.addRealScalar("mean_ISI", isiMean);
     matFileWriter.addRealScalar("std_dev_ISI", isiStdDev);
     matFileWriter.addRealVector("probability", histogram);
@@ -397,7 +444,7 @@ bool ISIPlot::saveCsvFile(QString fileName) const
     }
     QTextStream outStream(&csvFile);
 
-    outStream << "Interspike interval (msec),probability" << EndOfLine;
+    outStream << "Interspike interval (msec),probability (" << SpikeDiscriminator::categoryName(category) << ")" << EndOfLine;
     for (int i = 0; i < (int) histogram.size(); ++i) {
         outStream << histogramTScale[i] << "," << histogram[i] << EndOfLine;
     }

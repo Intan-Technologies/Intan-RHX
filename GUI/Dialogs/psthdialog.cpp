@@ -33,7 +33,7 @@
 #include "signalsources.h"
 #include "psthdialog.h"
 
-PSTHDialog::PSTHDialog(SystemState* state_, QWidget *parent) :
+PSTHDialog::PSTHDialog(SystemState* state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent) :
     QDialog(parent),
     state(state_)
 {
@@ -46,6 +46,13 @@ PSTHDialog::PSTHDialog(SystemState* state_, QWidget *parent) :
 
     setToSelectedButton = new QPushButton(tr("Set to Selected"), this);
     connect(setToSelectedButton, SIGNAL(clicked()), this, SLOT(setToSelected()));
+
+    categoryComboBox = new QComboBox(this);
+    SpikeDiscriminator::setupCategoryComboBox(categoryComboBox);
+    categoryComboBox->setToolTip(tr("Spikes to include. Units are defined with boxes in the Spike Scope; ") +
+                                 tr("all categories are accumulated, so switching keeps the trials. ") +
+                                 tr("Spikes flagged as likely artifacts are never included."));
+    connect(categoryComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(setCategory(int)));
 
     preTriggerSpanComboBox = new QComboBox(this);
     state->tSpanPreTriggerPSTH->setupComboBox(preTriggerSpanComboBox);
@@ -83,7 +90,7 @@ PSTHDialog::PSTHDialog(SystemState* state_, QWidget *parent) :
     saveButton = new QPushButton(tr("Save Data"), this);
     connect(saveButton, SIGNAL(clicked()), this, SLOT(saveData()));
 
-    psthPlot = new PSTHPlot(state, this);
+    psthPlot = new PSTHPlot(state, discriminatorStore_, this);
 
     QHBoxLayout *channelRow = new QHBoxLayout;
     channelRow->addWidget(channelName);
@@ -101,6 +108,13 @@ PSTHDialog::PSTHDialog(SystemState* state_, QWidget *parent) :
     channelColumn->addLayout(setRow);
     QGroupBox *channelGroup = new QGroupBox(tr("Channel"), this);
     channelGroup->setLayout(channelColumn);
+
+    QHBoxLayout *categoryRow = new QHBoxLayout;
+    categoryRow->addWidget(new QLabel(tr("Unit"), this));
+    categoryRow->addWidget(categoryComboBox);
+    categoryRow->addStretch(1);
+    QGroupBox *categoryGroup = new QGroupBox(tr("Spikes"), this);
+    categoryGroup->setLayout(categoryRow);
 
     QHBoxLayout *digitalChannelRow = new QHBoxLayout;
     digitalChannelRow->addWidget(new QLabel(tr("Stimulus Marker"), this));
@@ -158,6 +172,7 @@ PSTHDialog::PSTHDialog(SystemState* state_, QWidget *parent) :
 
     QVBoxLayout *leftColumn = new QVBoxLayout;
     leftColumn->addWidget(channelGroup);
+    leftColumn->addWidget(categoryGroup);
     leftColumn->addWidget(triggerSettingsGroup);
     leftColumn->addWidget(trialsGroup);
     leftColumn->addWidget(timeScaleGroup);

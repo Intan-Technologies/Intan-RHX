@@ -45,7 +45,7 @@ class PSTHDialog : public QDialog
 {
     Q_OBJECT
 public:
-    explicit PSTHDialog(SystemState* state_, QWidget *parent = nullptr);
+    PSTHDialog(SystemState* state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent = nullptr);
     ~PSTHDialog();
 
     void updateForRun();
@@ -71,6 +71,7 @@ private slots:
         { state->maxNumTrialsPSTH->setIndex(index); }
     void clearLastTrial() { psthPlot->deleteLastRaster(); psthPlot->setFocus(); }
     void clearAllTrials() { psthPlot->resetPSTH(); psthPlot->setFocus(); }
+    void setCategory(int index) { psthPlot->setCategory(index); psthPlot->setFocus(); }
     void setDigitalTrigger(int index)
         { state->digitalTriggerPSTH->setIndex(index); }
     void setTriggerPolarity(int index)
@@ -85,6 +86,8 @@ private:
 
     QCheckBox *lockScopeCheckbox;
     QPushButton *setToSelectedButton;
+
+    QComboBox *categoryComboBox;
 
     QComboBox *preTriggerSpanComboBox;
     QComboBox *postTriggerSpanComboBox;

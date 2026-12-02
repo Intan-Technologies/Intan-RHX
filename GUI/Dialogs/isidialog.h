@@ -45,7 +45,7 @@ class ISIDialog : public QDialog
 {
     Q_OBJECT
 public:
-    explicit ISIDialog(SystemState* state_, QWidget *parent = nullptr);
+    ISIDialog(SystemState* state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent = nullptr);
     ~ISIDialog();
 
     void updateForRun();
@@ -69,6 +69,7 @@ private slots:
     void changeYAxisMode()
         { state->yAxisLogISI->setValue((bool) yAxisButtonGroup->checkedId()); }
     void clearISI() { isiPlot->resetISI(); isiPlot->setFocus(); }
+    void setCategory(int index) { isiPlot->setCategory(index); isiPlot->setFocus(); }
     void configSave();
     void saveData();
 
@@ -79,6 +80,8 @@ private:
 
     QCheckBox *lockScopeCheckbox;
     QPushButton *setToSelectedButton;
+
+    QComboBox *categoryComboBox;
 
     QComboBox *timeSpanComboBox;
     QComboBox *binSizeComboBox;
