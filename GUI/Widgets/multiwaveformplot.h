@@ -191,6 +191,7 @@ private:
     int timeAxisStep() const;
     void drawVerticalTimeLines(QPainter &painter, int xPosition, int xCursor = -1);
     void drawTriggerLine(QPainter &painter, int xPosition);
+    void drawDigitalOverlays(QPainter &painter, const QRect& region, bool shadeLayer);
     void drawTimeAxis(QPainter &painter, int tScaleInMsec, QPoint position);
     void drawBetweenWaveformMarker(QPainter &painter, int xPosition);
     void drawWaveformLabel(QPainter &painter, const QString& name, const Channel* channel, QPoint position, QColor color,

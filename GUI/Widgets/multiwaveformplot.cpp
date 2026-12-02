@@ -282,6 +282,9 @@ bool MultiWaveformPlot::event(QEvent* event)
                 if (channel->isStimEnabled()) {
                     toolTip += "\n" + tr("Stim Trigger: ") + channel->getStimTrigger();
                 }
+                if (channel->isDigital() && channel->isDigitalInverted()) {
+                    toolTip += "\n" + tr("Display inverted (active low)");
+                }
                 QToolTip::showText(helpEvent->globalPos(), toolTip);
             } else {
                 QToolTip::hideText();
@@ -337,9 +340,13 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
         drawTriggerLine(painter, regionTimeAxis1.left());
 
         QRect plotClipRegion = regionWaveforms1.united(regionLabels1).united(regionScrollBar);
-        painter.setClipRegion(plotClipRegion);
         int clipX = plotClipRegion.left();
         int clipWidth = plotClipRegion.width();
+
+        // Draw digital overlay shading (behind waveforms).
+        painter.setClipRegion(regionWaveforms1);
+        drawDigitalOverlays(painter, regionWaveforms1, true);
+        painter.setClipRegion(plotClipRegion);
 
         int yPosition;
 
@@ -374,7 +381,8 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
                                                                pinnedList.at(i).yBottomLimit - pinnedList.at(i).yTopLimit);
                             painter.setClipRegion(individualClipRegion);
                         }
-                        waveformManager->draw(painter, waveName, QPoint(regionWaveforms1.left(), yPosition), waveColor);
+                        waveformManager->draw(painter, waveName, QPoint(regionWaveforms1.left(), yPosition), waveColor,
+                                              pinnedList.at(i).channel);
                         if (clipWaveforms) {
                             painter.setClipRegion(plotClipRegion);
                         }
@@ -440,7 +448,8 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
                                                                    displayList.at(i).yBottomLimit - displayList.at(i).yTopLimit);
                                 painter.setClipRegion(individualClipRegion);
                             }
-                            waveformManager->draw(painter, waveName, QPoint(regionWaveforms1.left(), yPosition), waveColor);
+                            waveformManager->draw(painter, waveName, QPoint(regionWaveforms1.left(), yPosition), waveColor,
+                                                  displayList.at(i).channel);
                             if (clipWaveforms) {
                                 painter.setClipRegion(plotClipRegion);
                             }
@@ -458,6 +467,11 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
                 displayList[i].isCurrentlyVisible = false;
             }
         }
+
+        // Draw digital overlay onset/offset markers (over waveforms).
+        painter.setClipRegion(regionWaveforms1);
+        drawDigitalOverlays(painter, regionWaveforms1, false);
+        painter.setClipRegion(plotClipRegion);
 
         // Draw 'drag target' marker between waveforms.
         drawBetweenWaveformMarker(painter, regionLabels1.right());
@@ -579,6 +593,15 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
             waveformManager->clearActiveSectionOfRect(painter, regionWaveforms1);
         }
 
+        // Draw digital overlay shading (behind waveforms). Semi-transparent overlays are only drawn onto
+        // freshly cleared areas (full redraw, or the active zone while running) so they do not accumulate.
+        bool drawOverlays = waveformManager->needsFullRedraw || state->running;
+        if (drawOverlays) {
+            painter.setClipRegion(regionWaveforms1);
+            drawDigitalOverlays(painter, regionWaveforms1, true);
+            painter.setClipRegion(plotClipRegion);
+        }
+
         // Draw waveforms.
         for (int i = 0; i < displayList.size(); ++i) {
             yPosition = displayList.at(i).yCoord;
@@ -603,7 +626,8 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
                                                                    displayList.at(i).yBottomLimit - displayList.at(i).yTopLimit);
                                 painter.setClipRegion(individualClipRegion);
                             }
-                            waveformManager->draw(painter, waveName, QPoint(regionWaveforms1.left(), yPosition), waveColor);
+                            waveformManager->draw(painter, waveName, QPoint(regionWaveforms1.left(), yPosition), waveColor,
+                                                  displayList.at(i).channel);
                             if (clipWaveforms) {
                                 painter.setClipRegion(plotClipRegion);
                             }
@@ -644,7 +668,8 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
                                                                pinnedList.at(i).yBottomLimit - pinnedList.at(i).yTopLimit);
                             painter.setClipRegion(individualClipRegion);
                         }
-                        waveformManager->draw(painter, waveName, QPoint(regionWaveforms1.left(), yPosition), waveColor);
+                        waveformManager->draw(painter, waveName, QPoint(regionWaveforms1.left(), yPosition), waveColor,
+                                              pinnedList.at(i).channel);
                         if (clipWaveforms) {
                             painter.setClipRegion(plotClipRegion);
                         }
@@ -656,6 +681,12 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
             }
         }
 
+        // Draw digital overlay onset/offset markers (over waveforms).
+        if (drawOverlays) {
+            painter.setClipRegion(regionWaveforms1);
+            drawDigitalOverlays(painter, regionWaveforms1, false);
+            painter.setClipRegion(plotClipRegion);
+        }
 
         // FULL PIXMAP CHANGES
         // These are the changes that are only applicable for the current paint event, and only change fullPixmap, not
@@ -1236,6 +1267,24 @@ void MultiWaveformPlot::drawVerticalTimeLines(QPainter &painter, int xPosition, 
     }
 }
 
+// Draw onset/offset markers (shadeLayer == false) or active-state shading (shadeLayer == true) for every digital
+// channel selected as an overlay source, across all waveforms in this plot. Sources need not be displayed.
+void MultiWaveformPlot::drawDigitalOverlays(QPainter &painter, const QRect& region, bool shadeLayer)
+{
+    for (int g = 0; g < state->signalSources->numBaseGroups(); ++g) {
+        SignalGroup* group = state->signalSources->baseGroupByIndex(g);
+        if (!group) continue;
+        for (int c = 0; c < group->numChannels(); ++c) {
+            Channel* channel = group->channelByIndex(c);
+            if (!channel || !channel->isDigital() || !channel->isDigitalOverlaySource()) continue;
+            waveformManager->drawDigitalOverlay(painter, channel->getNativeName(), region, channel->getColor(),
+                                                channel->isDigitalInverted(), channel->getDigitalOverlayOnset(),
+                                                channel->getDigitalOverlayOffset(), channel->getDigitalOverlayShade(),
+                                                shadeLayer);
+        }
+    }
+}
+
 void MultiWaveformPlot::drawTriggerLine(QPainter &painter, int xPosition)
 {
     if (!state->triggerModeDisplay->getValue()) return;
@@ -1359,6 +1408,7 @@ void MultiWaveformPlot::drawWaveformLabel(QPainter &painter, const QString& name
             else if (mainText.length() == 13 && mainText.left(11) == "DIGITAL-IN-") mainText = "DI-" + mainText.right(2);
             else if (mainText.length() == 14 && mainText.left(12) == "DIGITAL-OUT-") mainText = "DO-" + mainText.right(2);
         }
+        if (channel->isDigital() && channel->isDigitalInverted()) mainText = "~" + mainText;  // Inverted (active-low) display
     } else if (labelSelection == "CustomName") {
         mainText = channel->getCustomName();
         drawFilterText = labelWidthIndex != 0;

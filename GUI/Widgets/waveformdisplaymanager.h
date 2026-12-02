@@ -39,6 +39,8 @@
 
 const float ScaleFactorY = 10.0F;
 
+class Channel;
+
 enum YScaleType {
     WidebandYScale,
     LowpassYScale,
@@ -78,12 +80,14 @@ public:
     WaveformDisplayDataStore() :
         hasStimFlags(false),
         isRaster(false),
+        isDigital(false),
         yScaleType(UnknownYScale)
     {}
 
     // Internal state
     bool hasStimFlags;
     bool isRaster;
+    bool isDigital;  // Board digital input/output waveform (values 0 or 1)
     YScaleType yScaleType;
     bool hasAlreadyLoaded;
     bool isOutOfDate;
@@ -93,6 +97,7 @@ public:
     std::vector<float> yData;
     std::vector<uint16_t> stimFlags;
     std::vector<uint16_t> rasterData;
+    std::vector<uint8_t> edgeFlags;  // Digital waveforms only: DigitalEdgeRising/DigitalEdgeFalling per display index
 
     // Data stores: screen coordinates
     std::vector<QLineF> verticalLines;
@@ -128,7 +133,9 @@ public:
 
     void clearActiveSectionOfRect(QPainter &painter, QRect fullRect);
 
-    void draw(QPainter &painter, const QString& waveName, QPoint position, QColor color);
+    void draw(QPainter &painter, const QString& waveName, QPoint position, QColor color, const Channel* channel = nullptr);
+    void drawDigitalOverlay(QPainter &painter, const QString& waveName, const QRect& region, QColor color, bool invert,
+                            bool showOnset, bool showOffset, bool showShade, bool shadeLayer);
     void drawDivider(QPainter &painter, int yPos, int xStart, int xEnd);
 
     inline int getWidthInPixels() const { return widthInPixels; }
@@ -180,6 +187,9 @@ private:
     // Waveform data mapped to waveform name
     std::map<std::string, WaveformDisplayDataStore*> data;
 
+    static const uint8_t DigitalEdgeRising = 0x01u;
+    static const uint8_t DigitalEdgeFalling = 0x02u;
+
     const QColor StimColor = QColor(255, 155, 155);
     const QColor ComplianceLimitColor = QColor(255, 0, 0);
     const QColor AmpSettleColor = QColor(255, 255, 215);
@@ -195,6 +205,14 @@ private:
                          int displayStartPos, int displayEndPos, int startTime) const;
 
     void loadDataSegmentDirect(QVector<double> &ampData, WaveformDisplayDataStore* ds);
+    void loadDigitalEdgeSegment(const WaveformFifo* waveformFifo, const float* waveform, WaveformDisplayDataStore* ds,
+                                int displayStartPos, int displayEndPos, int startTime) const;
+
+    int getDrawRanges(int rangeStart[2], int rangeEnd[2]) const;
+    float xForIndex(int index, int x0) const;
+    bool digitalActiveAt(const WaveformDisplayDataStore* ds, int index, bool invert) const;
+    void drawDigitalBlocks(QPainter &painter, const WaveformDisplayDataStore* ds, QPoint position, float yScaleFactor,
+                           float yOffset, QColor color, bool invert);
     void reset(WaveformDisplayDataStore* ds);
 };
 

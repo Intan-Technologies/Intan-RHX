@@ -29,7 +29,10 @@
 //------------------------------------------------------------------------------
 
 #include <QPainter>
+#include <algorithm>
+#include <cmath>
 #include "waveformdisplaymanager.h"
+#include "channel.h"
 
 WaveformDisplayManager::WaveformDisplayManager(SystemState* state_, int maxWidthInPixels_, int numRefreshZones_) :
     needsFullRedraw(true),
@@ -101,8 +104,10 @@ bool WaveformDisplayManager::addWaveform(const QString& waveName, bool isStim, b
     else if (waveName.mid(1,4) == "-AUX") ds->yScaleType = AuxInputYScale;
     else if (waveName.mid(1,4) == "-VDD") ds->yScaleType = SupplyVoltageYScale;
     else if (waveName.left(7) == "ANALOG-") ds->yScaleType = AnalogIOYScale;
-    else if (waveName.left(8) == "DIGITAL-") ds->yScaleType = DigitalIOYScale;
-    else {
+    else if (waveName.left(8) == "DIGITAL-") {
+        ds->yScaleType = DigitalIOYScale;
+        ds->isDigital = !isRaster;
+    } else {
         ds->yScaleType = UnknownYScale;
         std::cout << "Warning: Unknown Y Scale for waveform " << name << '\n';
     }
@@ -264,6 +269,11 @@ void WaveformDisplayManager::loadNewData(const WaveformFifo* waveformFifo, const
                 if (ds->hasStimFlags) {
                     for (int i = validDataIndex; i < length - zoneLength; ++i) {
                         ds->stimFlags[i] = ds->stimFlags[i + zoneLength];
+                    }
+                }
+                if (ds->isDigital) {
+                    for (int i = validDataIndex; i < length - zoneLength; ++i) {
+                        ds->edgeFlags[i] = ds->edgeFlags[i + zoneLength];
                     }
                 }
             }
@@ -443,6 +453,46 @@ void WaveformDisplayManager::loadDataSegment(const WaveformFifo* waveformFifo, c
             }
         }
     }
+
+    if (ds->isDigital && waveform) {
+        loadDigitalEdgeSegment(waveformFifo, waveform, ds, displayStartPos, displayEndPos, startTime);
+    }
+}
+
+// Display-only: mark the display index of each sample-level transition of a digital waveform. Reads the same samples
+// (same display index to sample partition) as loadDataSegment(), through the display reader, and writes only to ds->edgeFlags.
+void WaveformDisplayManager::loadDigitalEdgeSegment(const WaveformFifo* waveformFifo, const float* waveform,
+                                                    WaveformDisplayDataStore* ds, int displayStartPos, int displayEndPos,
+                                                    int startTime) const
+{
+    const float Threshold = 0.5F;
+    const WaveformFifo::Reader reader = WaveformFifo::ReaderDisplay;
+    int displaySpan = displayEndPos - displayStartPos;
+    if (displaySpan <= 0) return;
+
+    // Level of the sample immediately preceding this segment, if it is still in memory.
+    int prevLevel = -1;  // -1 = unknown (no edge can be reported at the first sample)
+    if (startTime - 1 >= -waveformFifo->numWordsInMemory(reader)) {
+        prevLevel = waveformFifo->getAnalogData(reader, waveform, startTime - 1) >= Threshold ? 1 : 0;
+    }
+
+    int timeIndex = startTime;
+    int pixelsToGo = displaySpan;
+    int samplesToGo = useVerticalLines ? (displaySpan / zoneWidthInPixels) * samplesPerZone : displaySpan;
+    for (int x = displayStartPos; x < displayEndPos; ++x) {
+        int samples = useVerticalLines ? (int) round((double)samplesToGo / (double)pixelsToGo) : 1;
+        uint8_t flags = 0;
+        for (int t = timeIndex; t < timeIndex + samples; ++t) {
+            int level = waveformFifo->getAnalogData(reader, waveform, t) >= Threshold ? 1 : 0;
+            if (prevLevel == 0 && level == 1) flags |= DigitalEdgeRising;
+            else if (prevLevel == 1 && level == 0) flags |= DigitalEdgeFalling;
+            prevLevel = level;
+        }
+        ds->edgeFlags[x] = flags;
+        timeIndex += samples;
+        samplesToGo -= samples;
+        --pixelsToGo;
+    }
 }
 
 float WaveformDisplayManager::getYScaleFactor(const QString& waveName) const
@@ -504,7 +554,8 @@ void WaveformDisplayManager::clearActiveSectionOfRect(QPainter &painter, QRect f
     }
 }
 
-void WaveformDisplayManager::draw(QPainter &painter, const QString& waveName, QPoint position, QColor color)
+void WaveformDisplayManager::draw(QPainter &painter, const QString& waveName, QPoint position, QColor color,
+                                  const Channel* channel)
 {
     std::map<std::string, WaveformDisplayDataStore*>::const_iterator it = data.find(waveName.toStdString());
     if (it == data.end()) return;
@@ -537,6 +588,11 @@ void WaveformDisplayManager::draw(QPainter &painter, const QString& waveName, QP
         supplyVoltageMode = true;
     } else if (waveName.left(8) == "DIGITAL-") {
         yOffset -= yScaleFactor * 0.5F;
+    }
+
+    if (ds->isDigital && channel && channel->isDigitalBlockStyle()) {
+        drawDigitalBlocks(painter, ds, position, yScaleFactor, yOffset, color, channel->isDigitalInverted());
+        return;
     }
 
     const float EpsilonX = 0.49F;    // Help to resolve plotting issue where short line segments were invisible.
@@ -708,6 +764,166 @@ void WaveformDisplayManager::drawDivider(QPainter &painter, int yPos, int xStart
     painter.fillRect(QRect(xStart, yPos - 1, xEnd - xStart, 3), QBrush(Qt::darkGray));
 }
 
+// Return the display index ranges [rangeStart, rangeEnd) that hold valid data to draw now, using the same rules as draw().
+int WaveformDisplayManager::getDrawRanges(int rangeStart[2], int rangeEnd[2]) const
+{
+    if (!state->rollMode->getValue() || state->sweeping) {  // Sweep mode (or rewinding/fast forwarding)
+        if (useVerticalLines && state->plottingMode->getValue() != "Original" && !needsFullRedraw) {
+            // High-efficiency plotting: only the active zone is redrawn.
+            rangeStart[0] = std::max(0, validDataIndex - zoneLength);
+            rangeEnd[0] = std::min(validDataIndex, length);
+            return rangeEnd[0] > rangeStart[0] ? 1 : 0;
+        }
+        int numRanges = 0;
+        if (validDataIndex > 0) {
+            rangeStart[numRanges] = 0;
+            rangeEnd[numRanges] = std::min(validDataIndex, length);
+            ++numRanges;
+        }
+        if (!sweepFirstTime && validDataIndex < length) {
+            rangeStart[numRanges] = validDataIndex;
+            rangeEnd[numRanges] = length;
+            ++numRanges;
+        }
+        return numRanges;
+    } else {  // Roll mode
+        if (validDataIndex >= length) return 0;
+        rangeStart[0] = validDataIndex;
+        rangeEnd[0] = length;
+        return 1;
+    }
+}
+
+// x coordinate of display index, matching the x coordinates used by draw().
+float WaveformDisplayManager::xForIndex(int index, int x0) const
+{
+    float step = useVerticalLines ? 1.0F : pixelsPerSample;
+    if (!state->rollMode->getValue() || state->sweeping) {
+        return (float) x0 + step * (float) index;
+    } else {
+        return (float) (x0 + validDataIndex) + step * (float) (index - validDataIndex);
+    }
+}
+
+// True if the digital waveform is in its active state anywhere within this display index
+// (high, or low if inverted). Any active sample within a pixel makes that pixel active, so short pulses stay visible.
+bool WaveformDisplayManager::digitalActiveAt(const WaveformDisplayDataStore* ds, int index, bool invert) const
+{
+    const float Threshold = 0.5F;
+    if (useVerticalLines) {
+        return invert ? (ds->yMinMaxData[index].minVal < Threshold) : (ds->yMinMaxData[index].maxVal >= Threshold);
+    } else {
+        return invert ? (ds->yData[index] < Threshold) : (ds->yData[index] >= Threshold);
+    }
+}
+
+void WaveformDisplayManager::drawDigitalBlocks(QPainter &painter, const WaveformDisplayDataStore* ds, QPoint position,
+                                               float yScaleFactor, float yOffset, QColor color, bool invert)
+{
+    const float yLevel0 = yOffset;
+    const float yLevel1 = yScaleFactor + yOffset;
+    const float yTop = std::min(yLevel0, yLevel1);
+    const float blockHeight = std::fabs(yLevel1 - yLevel0);
+    const float yMid = 0.5F * (yLevel0 + yLevel1);
+    const float cellWidth = useVerticalLines ? 1.0F : pixelsPerSample;
+    const int x0 = position.x();
+
+    int rangeStart[2], rangeEnd[2];
+    int numRanges = getDrawRanges(rangeStart, rangeEnd);
+
+    // Filled blocks where the line is active.
+    for (int r = 0; r < numRanges; ++r) {
+        int runStart = -1;
+        for (int i = rangeStart[r]; i <= rangeEnd[r]; ++i) {
+            bool active = (i < rangeEnd[r]) && digitalActiveAt(ds, i, invert);
+            if (active && runStart < 0) {
+                runStart = i;
+            } else if (!active && runStart >= 0) {
+                float xStart = xForIndex(runStart, x0);
+                float xEnd = xForIndex(i - 1, x0) + cellWidth;
+                painter.fillRect(QRectF(xStart, yTop, xEnd - xStart, blockHeight), color);
+                runStart = -1;
+            }
+        }
+    }
+
+    // Subtle midline across the full trace width, in a color halfway between the trace and the background
+    // so it remains visible both inside and outside blocks.
+    const QColor BackgroundColor = QColor(state->backgroundColor->getValueString());
+    QColor midColor((color.red() + BackgroundColor.red()) / 2, (color.green() + BackgroundColor.green()) / 2,
+                    (color.blue() + BackgroundColor.blue()) / 2);
+    painter.setPen(midColor);
+    bool partial = (!state->rollMode->getValue() || state->sweeping) && useVerticalLines &&
+            state->plottingMode->getValue() != "Original" && !needsFullRedraw;
+    if (partial) {
+        for (int r = 0; r < numRanges; ++r) {
+            painter.drawLine(QPointF(xForIndex(rangeStart[r], x0), yMid), QPointF(xForIndex(rangeEnd[r], x0), yMid));
+        }
+    } else {
+        painter.drawLine(QPointF((float) x0, yMid), QPointF((float) (x0 + widthInPixels), yMid));
+    }
+}
+
+// Draw onset/offset markers (shadeLayer == false) or active-state shading (shadeLayer == true) for one digital
+// waveform across the full height of region.
+void WaveformDisplayManager::drawDigitalOverlay(QPainter &painter, const QString& waveName, const QRect& region, QColor color,
+                                                bool invert, bool showOnset, bool showOffset, bool showShade, bool shadeLayer)
+{
+    std::map<std::string, WaveformDisplayDataStore*>::const_iterator it = data.find(waveName.toStdString());
+    if (it == data.end()) return;
+    const WaveformDisplayDataStore* ds = it->second;
+    if (!ds || !ds->isDigital || ds->isOutOfDate) return;
+    if (shadeLayer && !showShade) return;
+    if (!shadeLayer && !showOnset && !showOffset) return;
+
+    const int x0 = region.left();
+    const float yTop = (float) region.top();
+    const float yBottom = (float) (region.bottom() + 1);
+    const float cellWidth = useVerticalLines ? 1.0F : pixelsPerSample;
+
+    int rangeStart[2], rangeEnd[2];
+    int numRanges = getDrawRanges(rangeStart, rangeEnd);
+
+    if (shadeLayer) {
+        QColor shadeColor = color;
+        shadeColor.setAlpha(48);
+        for (int r = 0; r < numRanges; ++r) {
+            int runStart = -1;
+            for (int i = rangeStart[r]; i <= rangeEnd[r]; ++i) {
+                bool active = (i < rangeEnd[r]) && digitalActiveAt(ds, i, invert);
+                if (active && runStart < 0) {
+                    runStart = i;
+                } else if (!active && runStart >= 0) {
+                    float xStart = xForIndex(runStart, x0);
+                    float xEnd = xForIndex(i - 1, x0) + cellWidth;
+                    painter.fillRect(QRectF(xStart, yTop, xEnd - xStart, yBottom - yTop), shadeColor);
+                    runStart = -1;
+                }
+            }
+        }
+    } else {
+        // Onset = transition into the active state (rising edge, or falling edge if inverted).
+        const uint8_t OnsetFlag = invert ? DigitalEdgeFalling : DigitalEdgeRising;
+        const uint8_t OffsetFlag = invert ? DigitalEdgeRising : DigitalEdgeFalling;
+        uint8_t mask = (showOnset ? OnsetFlag : 0) | (showOffset ? OffsetFlag : 0);
+        std::vector<QLineF> lines;
+        for (int r = 0; r < numRanges; ++r) {
+            for (int i = rangeStart[r]; i < rangeEnd[r]; ++i) {
+                if (ds->edgeFlags[i] & mask) {
+                    float x = xForIndex(i, x0);
+                    lines.push_back(QLineF(x, yTop, x, yBottom));
+                }
+            }
+        }
+        if (!lines.empty()) {
+            QColor lineColor = color;
+            lineColor.setAlpha(170);
+            painter.setPen(lineColor);
+            painter.drawLines(lines.data(), (int) lines.size());
+        }
+    }
+}
+
 QColor WaveformDisplayManager::stimFlagsColor(uint16_t stimFlags, QColor backgroundColor) const
 {
     const uint16_t ComplianceFlag = 0x8000u;
@@ -761,6 +977,11 @@ void WaveformDisplayManager::reset(WaveformDisplayDataStore* ds)
         } else {
             ds->stimFlags.clear();
         }
+        if (ds->isDigital) {
+            ds->edgeFlags.assign(length, 0);
+        } else {
+            ds->edgeFlags.clear();
+        }
     } else {
         ds->rasterData.resize(length);
         ds->yMinMaxData.clear();
@@ -768,6 +989,7 @@ void WaveformDisplayManager::reset(WaveformDisplayDataStore* ds)
         ds->yData.clear();
         ds->points.clear();
         ds->stimFlags.clear();
+        ds->edgeFlags.clear();
     }
     ds->isOutOfDate = false;
 }
