@@ -85,6 +85,7 @@ SOURCES += main.cpp \
     GUI/Dialogs/cabledelaydialog.cpp \
     GUI/Dialogs/chargerecoverydialog.cpp \
     GUI/Dialogs/demodialog.cpp \
+    GUI/Dialogs/digitaldisplaydialog.cpp \
     GUI/Dialogs/digoutdialog.cpp \
     GUI/Dialogs/isidialog.cpp \
     GUI/Dialogs/keyboardshortcutdialog.cpp \
@@ -208,6 +209,7 @@ HEADERS += \
     GUI/Dialogs/cabledelaydialog.h \
     GUI/Dialogs/chargerecoverydialog.h \
     GUI/Dialogs/demodialog.h \
+    GUI/Dialogs/digitaldisplaydialog.h \
     GUI/Dialogs/digoutdialog.h \
     GUI/Dialogs/isidialog.h \
     GUI/Dialogs/keyboardshortcutdialog.h \

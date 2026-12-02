@@ -104,6 +104,7 @@ public slots:
     void updateFromState();
 
 private:
+    QStringList digitalOverlaySourceNames() const;
     ControllerInterface* controllerInterface;
     SystemState* state;
 

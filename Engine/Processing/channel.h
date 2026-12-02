@@ -101,6 +101,21 @@ public:
 
     void clearTCPDataOutput();
 
+    // Display-only settings for board digital input/output channels (fork addition). Not used by acquisition or saving.
+    bool isDigital() const { return signalType == BoardDigitalInSignal || signalType == BoardDigitalOutSignal; }
+    bool isDigitalBlockStyle() const { return digitalPlotStyle && digitalPlotStyle->getValue() == "Block"; }
+    QString getDigitalPlotStyle() const { return digitalPlotStyle ? digitalPlotStyle->getValue() : QString("Line"); }
+    void setDigitalPlotStyle(const QString& style) { if (digitalPlotStyle) digitalPlotStyle->setValue(style); }
+    bool isDigitalInverted() const { return digitalInvert ? digitalInvert->getValue() : false; }
+    void setDigitalInverted(bool invert) { if (digitalInvert) digitalInvert->setValue(invert); }
+    QString getDigitalOverlayEdges() const { return digitalOverlayEdges ? digitalOverlayEdges->getValue() : QString("None"); }
+    void setDigitalOverlayEdges(const QString& edges) { if (digitalOverlayEdges) digitalOverlayEdges->setValue(edges); }
+    bool getDigitalOverlayOnset() const { QString e = getDigitalOverlayEdges(); return e == "Onset" || e == "Both"; }
+    bool getDigitalOverlayOffset() const { QString e = getDigitalOverlayEdges(); return e == "Offset" || e == "Both"; }
+    bool getDigitalOverlayShade() const { return digitalOverlayShade ? digitalOverlayShade->getValue() : false; }
+    void setDigitalOverlayShade(bool shade) { if (digitalOverlayShade) digitalOverlayShade->setValue(shade); }
+    bool isDigitalOverlaySource() const { return getDigitalOverlayOnset() || getDigitalOverlayOffset() || getDigitalOverlayShade(); }
+
     bool getOutputToTcp() const { return outputToTcp->getValue(); }
     void setOutputToTcp(bool output) { outputToTcp->setValue(output); }
     bool getOutputToTcpLow() const { return outputToTcpLow->getValue(); }
@@ -150,6 +165,11 @@ private:
     BooleanItem *outputToTcpStim;  // Only applies to Stim amplifier channels
 
     IntRangeItem *spikeThreshold;
+
+    DiscreteItemList *digitalPlotStyle;  // Only applies to board digital in/out channels
+    BooleanItem *digitalInvert;  // Only applies to board digital in/out channels
+    DiscreteItemList *digitalOverlayEdges;  // Only applies to board digital in/out channels
+    BooleanItem *digitalOverlayShade;  // Only applies to board digital in/out channels
 
     struct {
         bool valid;

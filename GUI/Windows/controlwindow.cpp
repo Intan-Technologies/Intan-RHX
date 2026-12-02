@@ -32,6 +32,7 @@
 #include <QtMultimedia>
 #include "setthresholdsdialog.h"
 #include "autocolordialog.h"
+#include "digitaldisplaydialog.h"
 #include "autogroupdialog.h"
 #include "playbackfilepositiondialog.h"
 #include "ampsettledialog.h"
@@ -98,6 +99,7 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
     displayLabelReferenceAction(nullptr),
     displayCycleAction(nullptr),
     changeBackgroundColorAction(nullptr),
+    digitalDisplayAction(nullptr),
     showAuxInputsAction(nullptr),
     showSupplyVoltagesAction(nullptr),
     loadSettingsAction(nullptr),
@@ -541,6 +543,9 @@ void ControlWindow::createActions()
     changeBackgroundColorAction = new QAction(tr("Change Background Color"), this);
     connect(changeBackgroundColorAction, SIGNAL(triggered()), this, SLOT(changeBackgroundColor()));
 
+    digitalDisplayAction = new QAction(tr("Digital Channel Display..."), this);
+    connect(digitalDisplayAction, SIGNAL(triggered()), this, SLOT(openDigitalDisplayDialog()));
+
     if (state->getControllerTypeEnum() != ControllerStimRecord) {
         showAuxInputsAction = new QAction(tr("Show Aux Inputs"), this);
         showAuxInputsAction->setCheckable(true);
@@ -760,6 +765,7 @@ void ControlWindow::createMenus()
     displayMenu->addAction(displayCycleAction);
     displayMenu->addSeparator();
     displayMenu->addAction(changeBackgroundColorAction);
+    displayMenu->addAction(digitalDisplayAction);
     if (state->getControllerTypeEnum() != ControllerStimRecord) {
         displayMenu->addSeparator();
         displayMenu->addAction(showAuxInputsAction);
@@ -2340,6 +2346,12 @@ void ControlWindow::changeBackgroundColor()
     if (result.isValid()) {
         state->backgroundColor->setValue(result.name());
     }
+}
+
+void ControlWindow::openDigitalDisplayDialog()
+{
+    DigitalDisplayDialog digitalDisplayDialog(state, this);
+    digitalDisplayDialog.exec();
 }
 
 void ControlWindow::setSpikeThresholds()

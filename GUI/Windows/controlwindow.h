@@ -183,6 +183,7 @@ private slots:
     void setLabelReference() { state->displayLabelText->setValue("Reference"); }
     void cycleLabelText();
     void changeBackgroundColor();
+    void openDigitalDisplayDialog();
     void setShowAuxInputs() { state->showAuxInputs->setValue(showAuxInputsAction->isChecked()); }
     void setShowSupplyVoltages() { state->showSupplyVoltages->setValue(showSupplyVoltagesAction->isChecked()); }
 
@@ -268,6 +269,7 @@ private:
     QAction *displayLabelReferenceAction;
     QAction *displayCycleAction;
     QAction *changeBackgroundColorAction;
+    QAction *digitalDisplayAction;
     QAction *showAuxInputsAction;
     QAction *showSupplyVoltagesAction;
 

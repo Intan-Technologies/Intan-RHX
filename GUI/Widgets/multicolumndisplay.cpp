@@ -28,6 +28,8 @@
 //
 //------------------------------------------------------------------------------
 
+#include "signalsources.h"
+#include "channel.h"
 #include "multicolumndisplay.h"
 
 MultiColumnDisplay::MultiColumnDisplay(ControllerInterface* controllerInterface_, SystemState *state_, QWidget *parent) :
@@ -314,6 +316,12 @@ YScaleUsed MultiColumnDisplay::loadWaveformData(WaveformFifo* waveformFifo)
     for (int i = 0; i < numColumns(); ++i) {
         displayColumns[i]->loadWaveformData(waveformFifo);
     }
+    // Digital overlay sources are drawn across all plots, so load them even if they are not displayed.
+    // (loadNewData() does nothing for waveforms that a column has already loaded.)
+    const QStringList overlaySources = digitalOverlaySourceNames();
+    for (const QString& name : overlaySources) {
+        waveformManager->loadNewData(waveformFifo, name);
+    }
     return waveformManager->finishLoading();
 }
 
@@ -323,7 +331,27 @@ YScaleUsed MultiColumnDisplay::loadWaveformDataFromMemory(WaveformFifo* waveform
     for (int i = 0; i < numColumns(); ++i) {
         displayColumns[i]->loadWaveformDataFromMemory(waveformFifo, startTime, loadAll);
     }
+    const QStringList overlaySources = digitalOverlaySourceNames();
+    for (const QString& name : overlaySources) {
+        waveformManager->loadOldData(waveformFifo, name, startTime);
+    }
     return waveformManager->finishLoading();
+}
+
+QStringList MultiColumnDisplay::digitalOverlaySourceNames() const
+{
+    QStringList names;
+    for (int g = 0; g < state->signalSources->numBaseGroups(); ++g) {
+        SignalGroup* group = state->signalSources->baseGroupByIndex(g);
+        if (!group) continue;
+        for (int c = 0; c < group->numChannels(); ++c) {
+            Channel* channel = group->channelByIndex(c);
+            if (channel && channel->isDigital() && channel->isDigitalOverlaySource()) {
+                names.append(channel->getNativeName());
+            }
+        }
+    }
+    return names;
 }
 
 YScaleUsed MultiColumnDisplay::loadWaveformDataDirectAmp(QVector<QVector<QVector<double>>> &ampData, QVector<QVector<QString>> &ampChannelNames, QVector<QVector<double>> &auxInData)

@@ -60,6 +60,10 @@ Channel::Channel(SignalType signalType_, const QString &customChannelName_, cons
     outputToTcpDc(nullptr),
     outputToTcpStim(nullptr),
     spikeThreshold(nullptr),
+    digitalPlotStyle(nullptr),
+    digitalInvert(nullptr),
+    digitalOverlayEdges(nullptr),
+    digitalOverlayShade(nullptr),
     electrodeImpedance({ false, 0.0, 0.0 })
 {
     if ((signalType == AmplifierSignal || signalType == BoardDacSignal || signalType == BoardDigitalOutSignal)) {
@@ -90,6 +94,22 @@ Channel::Channel(SignalType signalType_, const QString &customChannelName_, cons
         outputToTcpDc = new BooleanItem("TCPDataOutputEnabledDC", channelItems, state, false, XMLGroupNone, TypeDependencyStim);
         outputToTcpStim = new BooleanItem("TCPDataOutputEnabledStim", channelItems, state, false, XMLGroupNone, TypeDependencyStim);
         reference = new StringItem("Reference", channelItems, state, "Hardware");
+    }
+
+    // Display-only settings for digital channels (fork addition). Defaults reproduce the original display.
+    if (signalType == BoardDigitalInSignal || signalType == BoardDigitalOutSignal) {
+        digitalPlotStyle = new DiscreteItemList("DigitalPlotStyle", channelItems, state);
+        digitalPlotStyle->addItem("Line", "Line", 0);
+        digitalPlotStyle->addItem("Block", "Block", 1);
+        digitalPlotStyle->setValue("Line");
+        digitalInvert = new BooleanItem("DigitalInvert", channelItems, state, false);
+        digitalOverlayEdges = new DiscreteItemList("DigitalOverlayEdges", channelItems, state);
+        digitalOverlayEdges->addItem("None", "None", 0);
+        digitalOverlayEdges->addItem("Onset", "Onset", 1);
+        digitalOverlayEdges->addItem("Offset", "Offset", 2);
+        digitalOverlayEdges->addItem("Both", "Onset and Offset", 3);
+        digitalOverlayEdges->setValue("None");
+        digitalOverlayShade = new BooleanItem("DigitalOverlayShade", channelItems, state, false);
     }
 }
 
