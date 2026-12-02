@@ -35,6 +35,13 @@
 #include <algorithm>
 #include "spikesortingdialog.h"
 
+static QIcon colorSwatchIcon(const QColor& color)
+{
+    QPixmap pixmap(12, 12);
+    pixmap.fill(color);
+    return QIcon(pixmap);
+}
+
 SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface* controllerInterface_, QWidget *parent) :
     QDialog(parent),
     state(state_),
@@ -218,6 +225,72 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     spikePlot = new SpikePlot(state, this);
     connect(spikePlot, SIGNAL(manualThresholdRequested(int)), this, SLOT(setVoltageThreshold(int)));
 
+    // Unit discriminator controls. Display only: units color the Spike Scope traces and are not saved.
+    const QString DiscriminatorToolTip =
+            tr("Define up to 4 units on this channel with voltage/time boxes. A spike belongs to a unit if its waveform ") +
+            tr("passes through every box of that unit; if it qualifies for several units, the lowest-numbered unit wins. ") +
+            tr("Display only: this does not change spike detection, audio, TCP output, or saved data, and boxes are not saved.");
+
+    drawBoxesCheckBox = new QCheckBox(tr("Draw Boxes"), this);
+    drawBoxesCheckBox->setToolTip(tr("While checked, the mouse edits boxes in the scope: drag to draw a box for the selected unit, ") +
+                                  tr("drag a box to move it, drag its edge or corner to resize it, right-click it to delete it ") +
+                                  tr("(Esc cancels a drag). Clicking the scope does not set the threshold while this is checked."));
+    connect(drawBoxesCheckBox, SIGNAL(toggled(bool)), this, SLOT(toggleDrawBoxes(bool)));
+
+    unitButtonGroup = new QButtonGroup(this);
+    unitButtonGroup->setExclusive(true);
+    QHBoxLayout *unitButtonRow = new QHBoxLayout;
+    unitButtonRow->addWidget(new QLabel(tr("Unit"), this));
+    for (int unit = 1; unit <= SpikeDiscriminator::NumUnits; ++unit) {
+        QToolButton *unitButton = new QToolButton(this);
+        unitButton->setText(QString::number(unit));
+        unitButton->setIcon(colorSwatchIcon(SpikePlot::unitColor(unit)));
+        unitButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        unitButton->setCheckable(true);
+        unitButton->setToolTip(tr("Draw new boxes for unit ") + QString::number(unit));
+        unitButtonGroup->addButton(unitButton, unit);
+        unitButtonRow->addWidget(unitButton);
+    }
+    unitButtonGroup->button(1)->setChecked(true);
+    connect(unitButtonGroup, SIGNAL(idClicked(int)), this, SLOT(setActiveUnit(int)));
+
+    clearUnitButton = new QPushButton(tr("Clear Unit"), this);
+    clearUnitButton->setToolTip(tr("Delete the selected unit's boxes on this channel"));
+    connect(clearUnitButton, SIGNAL(clicked(bool)), this, SLOT(clearActiveUnit()));
+
+    clearAllUnitsButton = new QPushButton(tr("Clear All"), this);
+    clearAllUnitsButton->setToolTip(tr("Delete all units' boxes on this channel"));
+    connect(clearAllUnitsButton, SIGNAL(clicked(bool)), this, SLOT(clearAllUnits()));
+
+    showUnsortedCheckBox = new QCheckBox(tr("Show Unsorted"), this);
+    showUnsortedCheckBox->setChecked(true);
+    showUnsortedCheckBox->setToolTip(tr("Draw spikes that belong to no unit (dim gray) when this channel has boxes"));
+    connect(showUnsortedCheckBox, SIGNAL(toggled(bool)), this, SLOT(toggleShowUnsorted(bool)));
+
+    QLabel *discriminatorHintLabel = new QLabel(tr("Drag: draw  |  Drag box or edge: move or resize  |  Right-click: delete"), this);
+    discriminatorHintLabel->setEnabled(false);  // Grayed-out hint text.
+
+    QHBoxLayout *discriminatorRow1 = new QHBoxLayout;
+    discriminatorRow1->addWidget(drawBoxesCheckBox);
+    discriminatorRow1->addSpacing(10);
+    discriminatorRow1->addLayout(unitButtonRow);
+    discriminatorRow1->addStretch(1);
+    discriminatorRow1->addWidget(clearUnitButton);
+    discriminatorRow1->addWidget(clearAllUnitsButton);
+
+    QHBoxLayout *discriminatorRow2 = new QHBoxLayout;
+    discriminatorRow2->addWidget(showUnsortedCheckBox);
+    discriminatorRow2->addSpacing(10);
+    discriminatorRow2->addWidget(discriminatorHintLabel);
+    discriminatorRow2->addStretch(1);
+
+    QVBoxLayout *discriminatorColumn = new QVBoxLayout;
+    discriminatorColumn->addLayout(discriminatorRow1);
+    discriminatorColumn->addLayout(discriminatorRow2);
+    QGroupBox *discriminatorGroup = new QGroupBox(tr("Unit Discriminator (display only)"), this);
+    discriminatorGroup->setToolTip(DiscriminatorToolTip);
+    discriminatorGroup->setLayout(discriminatorColumn);
+
     QHBoxLayout *channelRow = new QHBoxLayout;
     channelRow->addWidget(channelName);
     channelRow->addStretch(1);
@@ -317,7 +390,8 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     leftColumn->addWidget(saveSpikeSortingParametersButton);
 
     QVBoxLayout *rightColumn = new QVBoxLayout;
-    rightColumn->addWidget(spikePlot);
+    rightColumn->addWidget(spikePlot, 1);
+    rightColumn->addWidget(discriminatorGroup);
 
     QHBoxLayout *mainLayout = new QHBoxLayout;
     mainLayout->addLayout(leftColumn);
@@ -731,6 +805,35 @@ void SpikeSortingDialog::toggleSuppressionEnabled(bool enabled)
     suppressionThresholdLabel1->setEnabled(enabled);
     suppressionThresholdSpinBox->setEnabled(enabled);
     state->suppressionEnabled->setValue(enabled);
+}
+
+void SpikeSortingDialog::toggleDrawBoxes(bool enabled)
+{
+    spikePlot->setDrawBoxesMode(enabled);
+    spikePlot->setFocus();
+}
+
+void SpikeSortingDialog::setActiveUnit(int unit)
+{
+    spikePlot->setActiveUnit(unit);
+    spikePlot->setFocus();
+}
+
+void SpikeSortingDialog::clearActiveUnit()
+{
+    spikePlot->clearUnitBoxes(unitButtonGroup->checkedId());
+    spikePlot->setFocus();
+}
+
+void SpikeSortingDialog::clearAllUnits()
+{
+    spikePlot->clearAllUnitBoxes();
+    spikePlot->setFocus();
+}
+
+void SpikeSortingDialog::toggleShowUnsorted(bool show)
+{
+    spikePlot->setShowUnsorted(show);
 }
 
 void SpikeSortingDialog::updateTitle()

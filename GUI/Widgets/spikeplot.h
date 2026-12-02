@@ -42,13 +42,40 @@
 #include "plotutilities.h"
 #include "waveformfifo.h"
 
+// Voltage/time window ("box") discriminator for the Spike Scope display. It is display only: it decides how
+// snippets are colored in the Spike Scope, and never changes detected spikes, the spike raster, audio, TCP
+// output, or saved data. Box definitions are kept in memory only (per channel, for this session).
+struct DiscriminatorBox
+{
+    double tMin;  // Time (ms) relative to the threshold crossing; tMin <= tMax.
+    double tMax;
+    double vMin;  // Voltage (uV); vMin <= vMax.
+    double vMax;
+};
+
+struct SpikeDiscriminator
+{
+    static constexpr int NumUnits = 4;
+    std::vector<DiscriminatorBox> boxes[NumUnits];  // boxes[u - 1] defines unit u.
+
+    bool isActive() const;  // True if any unit has at least one box.
+
+    // Returns the lowest unit number u (1 ... NumUnits) whose boxes are all entered by the snippet, or 0 if
+    // there is none. Sample i of the snippet is at time t0Msec + i * tStepMsec, and consecutive samples are
+    // joined by straight lines, so a box narrower than the sample spacing can still be entered.
+    int classify(const std::vector<float>& snippet, double t0Msec, double tStepMsec) const;
+};
+
 struct SpikePlotHistory
 {
     std::deque<std::vector<float> > snippets;
     std::deque<int> spikeIds;
+    std::deque<int> unitIds;  // Parallel to snippets: unit 1 ... NumUnits, 0 = unsorted, -1 = artifact (not classified).
 
     std::deque<std::vector<float> > snapshotSnippets;
     std::deque<int> snapshotSpikeIds;
+
+    SpikeDiscriminator discriminator;
 };
 
 
@@ -73,6 +100,16 @@ public:
     // Latest median-based noise estimate (uV) for the displayed channel; negative = not yet measured.
     void setLatestSigma(double sigma) { latestSigmaCalculation = sigma; }
 
+    // Unit discriminator (display only; see SpikeDiscriminator). In draw-boxes mode, left-drag draws a box for
+    // the active unit, dragging a box moves it, dragging its edge or corner resizes it, and right-click deletes
+    // it; clicking no longer sets the threshold. Clear functions act on the displayed channel only.
+    void setDrawBoxesMode(bool enabled);
+    void setActiveUnit(int unit);  // 1 ... SpikeDiscriminator::NumUnits
+    void setShowUnsorted(bool show);
+    void clearUnitBoxes(int unit);
+    void clearAllUnitBoxes();
+    static QColor unitColor(int unit);
+
     QSize minimumSizeHint() const override;
     QSize sizeHint() const override;
 
@@ -88,6 +125,8 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -116,6 +155,27 @@ private:
     CoordinateTranslator ct;
 
     void updateCoordinateTranslator();
+
+    // Unit discriminator display and box editing.
+    bool drawBoxesMode;
+    int activeUnit;
+    bool showUnsorted;
+
+    enum BoxEdge { EdgeLeft = 1, EdgeRight = 2, EdgeTop = 4, EdgeBottom = 8 };
+    enum DragMode { DragNone, DragNewBox, DragMoveBox, DragResizeBox };
+    DragMode dragMode;
+    int dragUnit;
+    int dragBoxIndex;
+    int dragEdges;
+    QPointF dragStartReal;
+    DiscriminatorBox dragOriginalBox;
+
+    QRect boxScreenRect(const DiscriminatorBox& box) const;
+    bool hitTestBox(const QPoint& pos, int& unit, int& index, int& edges) const;
+    QPointF realPointFromScreen(const QPoint& pos) const;
+    void classifySnippets();
+    void cancelDrag();
+    void updateCursorShape(const QPoint& pos);
 };
 
 #endif // SPIKEPLOT_H

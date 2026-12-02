@@ -45,6 +45,7 @@ class QDoubleSpinBox;
 class QPushButton;
 class QCheckBox;
 class QTabWidget;
+class QButtonGroup;
 class WaveformFifo;
 class ControllerInterface;
 
@@ -96,6 +97,11 @@ private slots:
     void toggleAutoThreshold(bool enabled);
     void autoThresholdScopeChanged(int index);
     void autoThresholdParametersChanged();
+    void toggleDrawBoxes(bool enabled);
+    void setActiveUnit(int unit);
+    void clearActiveUnit();
+    void clearAllUnits();
+    void toggleShowUnsorted(bool show);
 
 private:   
     SystemState* state;
@@ -158,6 +164,13 @@ private:
     QVector<QLabel*> vALabels;
     QVector<QLabel*> tBLabels;
     QVector<QLabel*> vBLabels;
+
+    // Unit discriminator (display only; see SpikeDiscriminator in spikeplot.h).
+    QCheckBox *drawBoxesCheckBox;
+    QButtonGroup *unitButtonGroup;
+    QPushButton *clearUnitButton;
+    QPushButton *clearAllUnitsButton;
+    QCheckBox *showUnsortedCheckBox;
 
     SpikePlot *spikePlot;
 
