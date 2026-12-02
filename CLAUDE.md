@@ -61,6 +61,18 @@ The repository has no automated tests or test runner. To verify a change, build 
 - Every source file starts with the same GPL license header, and that header contains the version number (`Version 3.5.2`). Intan's version-bump commits update the header in all ~220 files together with `SOFTWARE_*_VERSION_NUMBER` in `rhxglobals.h`. Copy this header into any new file.
 - Release history is kept in `intan_rhx_release_notes.txt`.
 
+## Fork versioning
+
+The fork has its own version, separate from the upstream Intan version. It is defined in `GUI/Windows/forkversion.h` (`FORK_VERSION_MAJOR`/`MINOR`/`PATCH`) and shown in the main window title bar. Do not confuse it with `SoftwareVersion` in `rhxglobals.h`: that is the upstream version, it is written into saved data files, settings files, and MAT files, and it must not be changed for fork releases.
+
+Bump the fork version on every branch that changes the program, in the same branch and without being asked:
+
+- **Patch** (+0.0.1): bug fixes and cosmetic or aesthetic changes (layout, wording, colors, icons).
+- **Minor** (+0.1.0, patch reset to 0): new features, new settings or commands, or a change to existing behavior.
+- **Major**: only when the user explicitly asks. Then reset minor and patch to 0.
+
+Bump once per branch/pull request, sized by the largest change in it (a branch with a fix and a feature gets one minor bump). If the version on the base branch has moved since the branch started (for example, a merge conflict in `forkversion.h`), re-apply the bump on top of the new base version rather than keeping either side. Changes that do not affect the built program (`CLAUDE.md`, docs, CI, comments only) do not bump the version. State the old and new version in the commit message and pull request description.
+
 ## Reference documentation
 
 - `docs/Intan_RHX_user_guide.pdf` is Intan's official RHX user guide (11 Feb 2021, updated 9 Jan 2026, 35 pages). It describes the original upstream software and is not maintained alongside our local fork's changes, so it may not match the fork's current behavior (for example, features we added such as recent settings or rescan ports are not covered); when the guide and the code disagree, the code is authoritative for the fork. Consult it for the original intended user-facing behavior before changing GUI, settings, TCP, recording, or stimulation features. Read it with the Read tool's `pages` parameter (max 20 pages per request). Page map: quick start/main window/display 4-9, analysis tools 10-13, acquisition/filters/impedance/audio/config/triggered recording/file formats 14-21, stimulation (RHS) 22-29, TCP 30-32 (including command-line startup), MATLAB import 33-35.

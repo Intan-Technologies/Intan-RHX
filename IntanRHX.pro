@@ -152,6 +152,7 @@ HEADERS += \
     Engine/API/Hardware/rhxcontroller.h \
     Engine/API/Hardware/rhxdatablock.h \
     Engine/API/Hardware/rhxglobals.h \
+    GUI/Windows/forkversion.h \
     Engine/API/Hardware/rhxregisters.h \
     Engine/Processing/DataFileReaders/datafile.h \
     Engine/Processing/DataFileReaders/datafilemanager.h \
