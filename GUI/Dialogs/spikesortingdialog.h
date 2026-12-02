@@ -72,8 +72,7 @@ public:
 
 private slots:
     void updateFromState();
-    void setVoltageThreshold(int threshold)
-        { state->signalSources->channelByName(state->spikeScopeChannel->getValue())->setSpikeThreshold(threshold); }
+    void setVoltageThreshold(int threshold);
     void setVoltageScale(int index)
         { state->yScaleSpikeScope->setIndex(index); }
     void setTimeScale(int index)
@@ -117,6 +116,8 @@ private:
     // Auto threshold: for each channel c, Thr_c = k * sigma_c, sigma_c = median(|x_c|) / 0.6745 on that
     // channel's own |HIGH signal. Writes the channels' real spike thresholds, so it affects detection,
     // TCP spike output, and saved spike events (if enabled) exactly like setting thresholds by hand.
+    // The scope also applies to manual edits made here while auto threshold is off: with
+    // AutoScopeAllEnabledChannels, one edit sets the same value on every enabled amplifier channel.
     enum AutoThresholdScope { AutoScopeThisChannel = 0, AutoScopeAllEnabledChannels = 1 };
     QCheckBox *autoThresholdCheckBox;
     QComboBox *autoScopeComboBox;

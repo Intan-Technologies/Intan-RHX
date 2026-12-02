@@ -306,7 +306,7 @@ void SpikePlot::mousePressEvent(QMouseEvent* event)  // Note: Must setMouseTrack
             updateCoordinateTranslator();
             int newThreshold = qRound(ct.realYFromScreenY(event->pos().y()));
             if (channel) {
-                channel->setSpikeThreshold(newThreshold);
+                emit manualThresholdRequested(newThreshold);
             }
             update();
         } else {
@@ -336,18 +336,8 @@ void SpikePlot::wheelEvent(QWheelEvent* event)
             state->tScaleSpikeScope->incrementIndex();
         }
     } else if (!shiftHeld && controlHeld && !autoThresholdActive) {
-        int threshold = 0;
-        if (channel) {
-            threshold = channel->getSpikeThreshold();
-        }
-        if (delta > 0) {
-            if (channel) {
-                channel->setSpikeThreshold(threshold + 5);
-            }
-        } else if (delta < 0) {
-            if (channel) {
-                channel->setSpikeThreshold(threshold - 5);
-            }
+        if (channel && delta != 0) {
+            emit manualThresholdRequested(channel->getSpikeThreshold() + (delta > 0 ? 5 : -5));
         }
     }
 }

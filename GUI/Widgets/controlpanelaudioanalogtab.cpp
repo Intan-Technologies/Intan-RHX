@@ -47,6 +47,13 @@ ControlPanelAudioAnalogTab::ControlPanelAudioAnalogTab(ControllerInterface* cont
     audioThresholdLabel(nullptr),
     audioThresholdSlider(nullptr),
     audioThresholdValueLabel(nullptr),
+    audioModeComboBox(nullptr),
+    audioToneChannelsComboBox(nullptr),
+    audioToneLabel(nullptr),
+    audioToneDurationSpinBox(nullptr),
+    audioToneMinFrequencySpinBox(nullptr),
+    audioToneToLabel(nullptr),
+    audioToneMaxFrequencySpinBox(nullptr),
     dacGainSlider(nullptr),
     dacNoiseSuppressSlider(nullptr),
     dacGainLabel(nullptr),
@@ -182,6 +189,46 @@ ControlPanelAudioAnalogTab::ControlPanelAudioAnalogTab(ControllerInterface* cont
     audioVolumeSlider->setFixedWidth(60);
     audioThresholdSlider->setFixedWidth(60);
 
+    // Spike tone mode: play a gated tone burst for each detected spike, pitched by channel.
+    audioModeComboBox = new QComboBox(this);
+    state->audioMode->setupComboBox(audioModeComboBox);
+    audioModeComboBox->setToolTip(tr("Waveform: listen to the single selected channel.\n"
+                                     "Spike Tones: play a short tone for each detected spike; each channel has its own pitch."));
+    connect(audioModeComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(changeAudioMode(int)));
+
+    audioToneChannelsComboBox = new QComboBox(this);
+    state->audioSpikeToneChannels->setupComboBox(audioToneChannelsComboBox);
+    audioToneChannelsComboBox->setToolTip(tr("Channels monitored in Spike Tones mode. Pitches are spread from the minimum "
+                                             "to the maximum frequency across these channels, in port/channel order."));
+    connect(audioToneChannelsComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(changeAudioToneChannels(int)));
+
+    audioToneLabel = new QLabel(tr("Tone"), this);
+
+    audioToneDurationSpinBox = new QSpinBox(this);
+    state->audioToneDuration->setupSpinBox(audioToneDurationSpinBox);
+    audioToneDurationSpinBox->setSuffix(tr(" ms"));
+    audioToneDurationSpinBox->setKeyboardTracking(false);
+    audioToneDurationSpinBox->setToolTip(tr("Length of the tone burst played for each spike"));
+    connect(audioToneDurationSpinBox, SIGNAL(valueChanged(int)), this, SLOT(changeAudioToneDuration(int)));
+
+    audioToneMinFrequencySpinBox = new QSpinBox(this);
+    state->audioToneMinFrequency->setupSpinBox(audioToneMinFrequencySpinBox);
+    audioToneMinFrequencySpinBox->setSuffix(tr(" Hz"));
+    audioToneMinFrequencySpinBox->setSingleStep(100);
+    audioToneMinFrequencySpinBox->setKeyboardTracking(false);
+    audioToneMinFrequencySpinBox->setToolTip(tr("Tone frequency of the first monitored channel"));
+    connect(audioToneMinFrequencySpinBox, SIGNAL(valueChanged(int)), this, SLOT(changeAudioToneMinFrequency(int)));
+
+    audioToneToLabel = new QLabel(tr("to"), this);
+
+    audioToneMaxFrequencySpinBox = new QSpinBox(this);
+    state->audioToneMaxFrequency->setupSpinBox(audioToneMaxFrequencySpinBox);
+    audioToneMaxFrequencySpinBox->setSuffix(tr(" Hz"));
+    audioToneMaxFrequencySpinBox->setSingleStep(100);
+    audioToneMaxFrequencySpinBox->setKeyboardTracking(false);
+    audioToneMaxFrequencySpinBox->setToolTip(tr("Tone frequency of the last monitored channel"));
+    connect(audioToneMaxFrequencySpinBox, SIGNAL(valueChanged(int)), this, SLOT(changeAudioToneMaxFrequency(int)));
+
     audioVolumeValueLabel->setFixedWidth(fontMetrics().horizontalAdvance(PlusMinusSymbol + "200 " + MicroVoltsSymbol));
     audioThresholdValueLabel->setFixedWidth(fontMetrics().horizontalAdvance(PlusMinusSymbol + "200 " + MicroVoltsSymbol));
 
@@ -287,9 +334,25 @@ ControlPanelAudioAnalogTab::ControlPanelAudioAnalogTab(ControllerInterface* cont
     audioLayout2->addWidget(audioThresholdValueLabel);
     audioLayout2->addStretch(2);
 
+    QHBoxLayout *audioLayout3 = new QHBoxLayout;
+    audioLayout3->addWidget(new QLabel(tr("Mode"), this));
+    audioLayout3->addWidget(audioModeComboBox);
+    audioLayout3->addWidget(audioToneChannelsComboBox);
+    audioLayout3->addStretch(1);
+
+    QHBoxLayout *audioLayout4 = new QHBoxLayout;
+    audioLayout4->addWidget(audioToneLabel);
+    audioLayout4->addWidget(audioToneDurationSpinBox);
+    audioLayout4->addWidget(audioToneMinFrequencySpinBox);
+    audioLayout4->addWidget(audioToneToLabel);
+    audioLayout4->addWidget(audioToneMaxFrequencySpinBox);
+    audioLayout4->addStretch(1);
+
     QVBoxLayout *audioLayout = new QVBoxLayout;
     audioLayout->addLayout(audioLayout1);
     audioLayout->addLayout(audioLayout2);
+    audioLayout->addLayout(audioLayout3);
+    audioLayout->addLayout(audioLayout4);
     audioLayout->addStretch(1);
 
     QGroupBox *pcAudioGroupBox = new QGroupBox(tr("PC Audio"));
@@ -319,6 +382,31 @@ void ControlPanelAudioAnalogTab::updateFromState()
     }
     audioChannelLabel->setText(controllerInterface->getCurrentAudioChannel());
     audioFilterComboBox->setCurrentIndex(state->audioFilter->getIndex());
+
+    audioModeComboBox->setCurrentIndex(state->audioMode->getIndex());
+    audioToneChannelsComboBox->setCurrentIndex(state->audioSpikeToneChannels->getIndex());
+    if (state->audioToneDuration->getValue() != audioToneDurationSpinBox->value()) {
+        audioToneDurationSpinBox->setValue(state->audioToneDuration->getValue());
+    }
+    if (state->audioToneMinFrequency->getValue() != audioToneMinFrequencySpinBox->value()) {
+        audioToneMinFrequencySpinBox->setValue(state->audioToneMinFrequency->getValue());
+    }
+    if (state->audioToneMaxFrequency->getValue() != audioToneMaxFrequencySpinBox->value()) {
+        audioToneMaxFrequencySpinBox->setValue(state->audioToneMaxFrequency->getValue());
+    }
+
+    // The filter and noise slicer only apply to waveform audio; the tone controls only apply to spike tones.
+    bool spikeToneMode = (state->audioMode->getValue() == "SpikeTones");
+    audioFilterComboBox->setEnabled(!spikeToneMode);
+    audioThresholdLabel->setEnabled(!spikeToneMode);
+    audioThresholdSlider->setEnabled(!spikeToneMode);
+    audioThresholdValueLabel->setEnabled(!spikeToneMode);
+    audioToneChannelsComboBox->setEnabled(spikeToneMode);
+    audioToneLabel->setEnabled(spikeToneMode);
+    audioToneDurationSpinBox->setEnabled(spikeToneMode);
+    audioToneMinFrequencySpinBox->setEnabled(spikeToneMode);
+    audioToneToLabel->setEnabled(spikeToneMode);
+    audioToneMaxFrequencySpinBox->setEnabled(spikeToneMode);
 
     int gainIndex = state->analogOutGainIndex->getValue();
     if (gainIndex != gainIndexOld) {

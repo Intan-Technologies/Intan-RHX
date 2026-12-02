@@ -71,8 +71,9 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     autoScopeComboBox->addItem(tr("This Channel"));          // AutoScopeThisChannel
     autoScopeComboBox->addItem(tr("All Enabled Channels"));  // AutoScopeAllEnabledChannels
     autoScopeComboBox->setCurrentIndex(qBound(0, settings.value("spikeScopeAutoThreshold/scope", 0).toInt(), 1));
-    autoScopeComboBox->setToolTip(tr("Apply to the Spike Scope channel only, or to every enabled amplifier channel ") +
-                                  tr("(each channel uses its own ") + QChar(0x03C3) + ")");
+    autoScopeComboBox->setToolTip(tr("Apply to the Spike Scope channel only, or to every enabled amplifier channel. ") +
+                                  tr("Auto Threshold gives each channel a threshold from its own ") + QChar(0x03C3) +
+                                  tr("; a manual threshold change sets the same value on all of them."));
     connect(autoScopeComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(autoThresholdScopeChanged(int)));
 
     autoStatusLabel = new QLabel("", this);
@@ -215,6 +216,7 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     connect(saveSpikeSortingParametersButton, SIGNAL(clicked(bool)), this, SLOT(saveSpikeSortingParameters()));
 
     spikePlot = new SpikePlot(state, this);
+    connect(spikePlot, SIGNAL(manualThresholdRequested(int)), this, SLOT(setVoltageThreshold(int)));
 
     QHBoxLayout *channelRow = new QHBoxLayout;
     channelRow->addWidget(channelName);
@@ -331,6 +333,7 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
 
     state->signalSources->channelByName(state->spikeScopeChannel->getValue())->setupSpikeThresholdSpinBox(thresholdSpinBox);
     connect(thresholdSpinBox, SIGNAL(valueChanged(int)), this, SLOT(setVoltageThreshold(int)));
+    autoThresholdModeChanged();  // Set up the widgets for the scope restored from settings above.
 
     if (state->running) updateForRun();
     else updateForStop();
@@ -406,6 +409,9 @@ void SpikeSortingDialog::updateFromState()
 
     if (channelName != "N/A") {
         if (thresholdSpinBox->value() != state->signalSources->channelByName(channelName)->getSpikeThreshold()) {
+            // This only syncs the display. Block valueChanged so it is not taken for a manual edit, which
+            // setVoltageThreshold() could write to every enabled channel (e.g. on switching scope channel).
+            QSignalBlocker blocker(thresholdSpinBox);
             thresholdSpinBox->setValue(state->signalSources->channelByName(channelName)->getSpikeThreshold());
         }
     }
@@ -608,12 +614,47 @@ void SpikeSortingDialog::autoThresholdScopeChanged(int /* index */)
 {
     saveAutoThresholdSettings();
     autoThresholdModeChanged();
+    if (!autoThresholdCheckBox->isChecked()) autoStatusLabel->setText("");  // Manual status belonged to the old scope.
+}
+
+// Manual threshold edit from the spin box or the Spike Scope plot (mouse click, Ctrl+wheel). It is written to
+// the Spike Scope channel, and also to every enabled amplifier channel if Apply To is All Enabled Channels.
+// Like auto threshold, this sets real thresholds: it affects TCP spike output and saved spike events (if enabled).
+void SpikeSortingDialog::setVoltageThreshold(int threshold)
+{
+    if (autoThresholdCheckBox->isChecked()) return;  // Auto threshold owns the thresholds while it is on.
+    // The spin box has the range of Channel's SpikeThresholdMicroVolts, which rejects values outside it.
+    if (threshold < thresholdSpinBox->minimum() || threshold > thresholdSpinBox->maximum()) return;
+
+    const bool allChannels = autoScopeComboBox->currentIndex() == AutoScopeAllEnabledChannels;
+    int numChannels = 0;
+    state->holdUpdate();  // Batch the state updates into one.
+    Channel* scopeChannel = state->signalSources->channelByName(state->spikeScopeChannel->getValue());
+    if (scopeChannel) scopeChannel->setSpikeThreshold(threshold);
+    if (allChannels) {
+        std::vector<std::string> names = state->signalSources->amplifierChannelsNameList();
+        for (const std::string &name : names) {
+            Channel* channel = state->signalSources->channelByName(name);
+            if (!channel || !channel->isEnabled()) continue;
+            channel->setSpikeThreshold(threshold);
+            ++numChannels;
+        }
+    }
+    state->releaseUpdate();
+
+    if (allChannels) {
+        autoStatusLabel->setText(tr("Manual: set on ") + QString::number(numChannels) +
+                                 (numChannels == 1 ? tr(" channel") : tr(" channels")));
+    }
 }
 
 void SpikeSortingDialog::autoThresholdModeChanged()
 {
     bool enabled = autoThresholdCheckBox->isChecked();
     thresholdSpinBox->setEnabled(!enabled);
+    // When a manual edit goes to all enabled channels, apply a typed value only once it is complete (Enter,
+    // focus out, or an arrow step), so the partial numbers on the way (the "-7" of "-70") never reach them.
+    thresholdSpinBox->setKeyboardTracking(autoScopeComboBox->currentIndex() != AutoScopeAllEnabledChannels);
     spikePlot->setAutoThresholdActive(enabled);
     autoThresholdTimer.invalidate();  // Apply as soon as enough data is available.
     state->forceUpdate();             // Let ControlWindow re-evaluate whether Set Spike Detection Thresholds is enabled.

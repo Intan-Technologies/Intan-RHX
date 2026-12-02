@@ -37,6 +37,8 @@
 #include <QMediaDevices>
 #include <cstdint>
 #include <mutex>
+#include <string>
+#include <vector>
 #include "systemstate.h"
 #include "waveformfifo.h"
 
@@ -104,9 +106,44 @@ private:
 
     QString currentChannelString;
 
+    // Spike tone mode: each detected spike on a monitored channel plays a short, smoothly gated sine burst
+    // whose pitch identifies the channel.
+    struct ToneVoice {
+        double phase = 0.0;           // oscillator phase (cycles, 0 to 1)
+        double phaseIncrement = 0.0;  // cycles per audio sample (tone frequency / audio sample rate)
+        int elapsed = 0;              // audio samples since burst onset
+        bool active = false;
+    };
+
+    const float ToneAmplitude = 0.5F;  // Peak amplitude of one tone burst, before the soft limiter
+    const double ToneRampMs = 2.0;     // Raised-cosine attack and release time (shortened for very short bursts)
+
+    std::vector<std::string> toneChannelNames;     // Monitored amplifier channels, in port/channel order
+    std::vector<std::string> newToneChannelNames;  // Scratch list used to detect changes in the monitored set
+    std::vector<uint16_t*> toneSpikeWaveforms;     // WaveformFifo "|SPK" buffer for each monitored channel
+    std::vector<ToneVoice> toneVoices;             // One voice per monitored channel
+    std::vector<std::vector<int>> toneOnsets;      // Per voice: audio sample indices of spike onsets in this block
+    std::vector<uint16_t> spikeScratch;            // Raw spike IDs for one channel over one block
+    int toneMinFrequency;
+    int toneMaxFrequency;
+    int toneDurationSamples;
+    int toneRampSamples;
+
     void initialize();
+    void updateVolumeAndThreshold();
     bool fillBufferFromWaveformFifo();
     void processAudioData();
+
+    void resetSpikeTones();
+    void updateToneChannels();
+    void updateToneFrequencies();
+    void readSpikeOnsetsFromWaveformFifo();
+    void renderSpikeTones();
+    void triggerToneVoice(ToneVoice& voice) const;
+    void renderToneVoice(ToneVoice& voice, int fromSample, int toSample);
+    float toneEnvelope(int n) const;
+
+    void convertToSoundBytes(int numSamples);
 };
 
 #endif // AUDIOTHREAD_H

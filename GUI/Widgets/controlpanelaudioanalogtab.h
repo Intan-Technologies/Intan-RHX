@@ -48,6 +48,11 @@ public:
 
 private slots:
     void changeAudioFilter(int filterIndex) { state->audioFilter->setIndex(filterIndex); }
+    void changeAudioMode(int modeIndex) { state->audioMode->setIndex(modeIndex); }
+    void changeAudioToneChannels(int index) { state->audioSpikeToneChannels->setIndex(index); }
+    void changeAudioToneDuration(int durationMs) { state->audioToneDuration->setValue(durationMs); }
+    void changeAudioToneMinFrequency(int frequency) { state->audioToneMinFrequency->setValue(frequency); }
+    void changeAudioToneMaxFrequency(int frequency) { state->audioToneMaxFrequency->setValue(frequency); }
     void enableAudio(bool enabled);
     void changeVolume(int volume);
     void changeThreshold(int threshold);
@@ -79,6 +84,14 @@ private:
     QLabel *audioThresholdLabel;
     QSlider *audioThresholdSlider;
     QLabel *audioThresholdValueLabel;
+
+    QComboBox *audioModeComboBox;
+    QComboBox *audioToneChannelsComboBox;
+    QLabel *audioToneLabel;
+    QSpinBox *audioToneDurationSpinBox;
+    QSpinBox *audioToneMinFrequencySpinBox;
+    QLabel *audioToneToLabel;
+    QSpinBox *audioToneMaxFrequencySpinBox;
 
     QSlider *dacGainSlider;
     QSlider *dacNoiseSuppressSlider;

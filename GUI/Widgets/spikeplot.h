@@ -76,6 +76,11 @@ public:
     QSize minimumSizeHint() const override;
     QSize sizeHint() const override;
 
+signals:
+    // Manual threshold edit (mouse click or Ctrl+wheel in the scope). The plot does not write the threshold
+    // itself: the owner decides which channels get it (see SpikeSortingDialog::setVoltageThreshold).
+    void manualThresholdRequested(int threshold);
+
 public slots:
     void updateFromState();
 

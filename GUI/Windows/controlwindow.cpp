@@ -1712,6 +1712,25 @@ bool ControlWindow::loadSettingsFile(QString filename, bool silent)
     QString errorMessage;
     bool loadSuccess = state->loadGlobalSettings(filename, errorMessage);
 
+    // A software version mismatch on its own is not worth a modal dialog: take it out of the message and show it in red
+    // in the status bar instead. This text must match the warning XMLInterface::parseDocumentStart() appends; if it ever
+    // stops matching, the warning just appears in the dialog again, as it did before.
+    static const QString VersionMismatchWarning =
+        "Warning: This file is from a different version of the IntanRHX software. Full compatibility cannot be guaranteed.\n"
+        "Re-saving this file with this version of the IntanRHX software will overwrite any settings that may have changed\n"
+        "between versions and avoid this warning for future loads.";
+    if (loadSuccess && errorMessage.contains(VersionMismatchWarning)) {
+        errorMessage.remove(VersionMismatchWarning);
+        errorMessage = errorMessage.trimmed();
+        QString statusText = QFileInfo(filename).fileName() + tr(" is from a different version of the IntanRHX software. "
+                             "Full compatibility cannot be guaranteed. Re-save it with this version to avoid this warning.");
+        // Deferred, because every caller sets its own status bar text (Ready, Loaded default settings file, ...) after
+        // this function returns, and that would overwrite the warning right away.
+        QTimer::singleShot(0, this, [this, statusText]() {
+            statusBarLabel->setText("<span style=\"color:red\">" + statusText.toHtmlEscaped() + "</span>");
+        });
+    }
+
     if (!loadSuccess && !silent) {
         SettingsLoadMessageDialog msgBox(tr("Could not load settings file"), filename, errorMessage,
                                          SettingsLoadMessageDialog::Error, false, this);

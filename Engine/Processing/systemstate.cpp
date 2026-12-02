@@ -259,6 +259,17 @@ SystemState::SystemState(const AbstractRHXController* controller_, StimStepSize 
     audioFilter->setValue("Wide");
     audioVolume = new IntRangeItem("AudioVolume", globalItems, this, 0, 100, 50);
     audioThreshold = new IntRangeItem("AudioThresholdMicroVolts", globalItems, this, 0, 200, 0);
+    audioMode = new DiscreteItemList("AudioMode", globalItems, this);
+    audioMode->addItem("Waveform", "Waveform", 0);
+    audioMode->addItem("SpikeTones", "Spike Tones", 1);
+    audioMode->setValue("Waveform");
+    audioSpikeToneChannels = new DiscreteItemList("AudioSpikeToneChannels", globalItems, this);
+    audioSpikeToneChannels->addItem("Selected", "Selected Channels", 0);
+    audioSpikeToneChannels->addItem("AllEnabled", "All Enabled Channels", 1);
+    audioSpikeToneChannels->setValue("Selected");
+    audioToneDuration = new IntRangeItem("AudioToneDurationMilliseconds", globalItems, this, 5, 200, 15);
+    audioToneMinFrequency = new IntRangeItem("AudioToneMinFrequencyHertz", globalItems, this, 100, 12000, 400);
+    audioToneMaxFrequency = new IntRangeItem("AudioToneMaxFrequencyHertz", globalItems, this, 100, 12000, 4000);
     bufferWarningSoundsEnabled = new BooleanItem("BufferWarningSoundsEnabled", globalItems, this);
 
     writeToLog("Created audio variables");

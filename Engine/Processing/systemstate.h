@@ -222,6 +222,11 @@ public:
     DiscreteItemList* audioFilter;
     IntRangeItem* audioVolume;
     IntRangeItem* audioThreshold;
+    DiscreteItemList* audioMode;                // Waveform (listen to one channel) or SpikeTones (tone burst per detected spike)
+    DiscreteItemList* audioSpikeToneChannels;   // Which amplifier channels are monitored in SpikeTones mode
+    IntRangeItem* audioToneDuration;            // Tone burst length (ms) in SpikeTones mode
+    IntRangeItem* audioToneMinFrequency;        // Lowest tone frequency (Hz) in SpikeTones mode
+    IntRangeItem* audioToneMaxFrequency;        // Highest tone frequency (Hz) in SpikeTones mode
     BooleanItem* bufferWarningSoundsEnabled;
 
     // Hardware Audio/Analog Out

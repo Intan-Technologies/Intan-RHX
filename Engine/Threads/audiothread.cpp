@@ -29,6 +29,9 @@
 //------------------------------------------------------------------------------
 
 #include <QMediaDevices>
+#include <algorithm>
+#include <cmath>
+#include <map>
 #include "signalsources.h"
 #include "audiothread.h"
 
@@ -45,7 +48,11 @@ AudioThread::AudioThread(SystemState *state_, WaveformFifo *waveformFifo_, const
     sampleRate(sampleRate_),
     keepGoing(false),
     running(false),
-    stopThread(false)
+    stopThread(false),
+    toneMinFrequency(-1),
+    toneMaxFrequency(-1),
+    toneDurationSamples(2),
+    toneRampSamples(1)
 {
 }
 
@@ -84,6 +91,10 @@ void AudioThread::initialize()
         finalSoundBytesBuffer[i] = 0;
     }
 
+    // Initialize spike tone state.  Monitored channels and tone pitches are assigned on the first block.
+    spikeScratch.assign(rawBlockSampleSize, 0);
+    resetSpikeTones();
+
     // Create audio IO and output device.
     mAudioSink = std::make_unique<QAudioSink>(defaultDevice, mFormat);
     connect(mAudioSink.get(), SIGNAL(stateChanged(QAudio::State)), this, SLOT(catchError()));
@@ -120,14 +131,30 @@ void AudioThread::run()
                 if (waveformFifo->requestReadNewData(WaveformFifo::ReaderAudio, rawBlockSampleSize)) {
                     m_buffer.seek(0);
 
-                    // Populate rawData from WaveformFifo
-                    if (!fillBufferFromWaveformFifo()) {
-                        qDebug() << "Error with fillBufferFromWaveformFifo()";
+                    updateVolumeAndThreshold();
+                    bool spikeToneMode = (state->audioMode->getValue() == "SpikeTones");
+
+                    if (spikeToneMode) {
+                        // Find detected spikes on all monitored channels
+                        readSpikeOnsetsFromWaveformFifo();
+                    } else {
+                        // Drop any leftover tone bursts, so returning to spike tone mode starts fresh.
+                        if (!toneVoices.empty()) resetSpikeTones();
+
+                        // Populate rawData from WaveformFifo
+                        if (!fillBufferFromWaveformFifo()) {
+                            qDebug() << "Error with fillBufferFromWaveformFifo()";
+                        }
                     }
                     waveformFifo->freeOldData(WaveformFifo::ReaderAudio);
 
-                    // Populate finalSoundBytesBuffer from rawData
-                    processAudioData();
+                    if (spikeToneMode) {
+                        // Populate finalSoundBytesBuffer with a tone burst for each detected spike
+                        renderSpikeTones();
+                    } else {
+                        // Populate finalSoundBytesBuffer from rawData
+                        processAudioData();
+                    }
 
                 } else {
                     // Probably could sleep here for a while
@@ -164,7 +191,7 @@ void AudioThread::close()
     stopThread = true;
 }
 
-bool AudioThread::fillBufferFromWaveformFifo()
+void AudioThread::updateVolumeAndThreshold()
 {
     // Update volume and noise slicer threshold values.
     // Out of an abundance of caution, bound these values read from state in case of any glitches due to threading issues.
@@ -176,7 +203,10 @@ bool AudioThread::fillBufferFromWaveformFifo()
     if (threshold != state->audioThreshold->getValue()) {
         threshold = qBound(minThreshold, state->audioThreshold->getValue(), maxThreshold);
     }
+}
 
+bool AudioThread::fillBufferFromWaveformFifo()
+{
     // Fill rawDatauV with samples from waveformFifo, based on single selected channel.
     bool validAudioSource = true;
     QString selectedChannelName = state->signalSources->singleSelectedAmplifierChannelName();
@@ -276,10 +306,196 @@ void AudioThread::processAudioData()
         interpFloats[i] = interpFloats[i] * VolumeBoost;
     }
 
+    convertToSoundBytes(soundSamplesCopied);
+}
+
+void AudioThread::resetSpikeTones()
+{
+    toneChannelNames.clear();
+    newToneChannelNames.clear();
+    toneSpikeWaveforms.clear();
+    toneVoices.clear();
+    toneOnsets.clear();
+    toneMinFrequency = -1;
+    toneMaxFrequency = -1;
+}
+
+void AudioThread::updateToneChannels()
+{
+    // Build the list of monitored amplifier channels, in port/channel order.
+    const bool allEnabled = (state->audioSpikeToneChannels->getValue() == "AllEnabled");
+    SignalSources* signalSources = state->signalSources;
+
+    newToneChannelNames.clear();
+    for (int group = 0; group < signalSources->numPortGroups(); ++group) {
+        SignalGroup* signalGroup = signalSources->portGroupByIndex(group);
+        for (int signal = 0; signal < signalGroup->numChannels(); ++signal) {
+            Channel* channel = signalGroup->channelByIndex(signal);
+            if (channel->getSignalType() != AmplifierSignal) continue;
+            if (allEnabled ? channel->isEnabled() : channel->isSelected()) {
+                newToneChannelNames.push_back(channel->getNativeNameString());
+            }
+        }
+    }
+
+    if (newToneChannelNames != toneChannelNames) {
+        // Carry over the state of voices whose channel is still monitored, so bursts already playing aren't cut off.
+        std::map<std::string, ToneVoice> oldVoices;
+        for (int v = 0; v < (int) toneChannelNames.size(); ++v) {
+            oldVoices[toneChannelNames[v]] = toneVoices[v];
+        }
+
+        toneChannelNames.swap(newToneChannelNames);
+        const int numVoices = (int) toneChannelNames.size();
+        toneVoices.assign(numVoices, ToneVoice());
+        toneSpikeWaveforms.assign(numVoices, nullptr);
+        toneOnsets.resize(numVoices);
+        for (int v = 0; v < numVoices; ++v) {
+            auto oldVoice = oldVoices.find(toneChannelNames[v]);
+            if (oldVoice != oldVoices.end()) toneVoices[v] = oldVoice->second;
+
+            std::string spikeWaveName = toneChannelNames[v] + "|SPK";
+            if (waveformFifo->gpuWaveformPresent(spikeWaveName)) {
+                toneSpikeWaveforms[v] = waveformFifo->getDigitalWaveformPointer(spikeWaveName);
+            }
+        }
+
+        toneMinFrequency = -1;  // Force pitches to be reassigned across the new set of channels.
+    }
+
+    QString newChannelString = toneChannelNames.empty() ? tr("Tones: none") :
+                                                          tr("Tones: %1 ch").arg((int) toneChannelNames.size());
+    if (newChannelString != currentChannelString) {
+        emit newChannel(newChannelString);
+        currentChannelString = newChannelString;
+    }
+}
+
+void AudioThread::updateToneFrequencies()
+{
+    // Out of an abundance of caution, bound these values read from state in case of any glitches due to threading issues.
+    const double audioSampleRate = mFormat.sampleRate();
+    const int durationMs = qBound(state->audioToneDuration->getMinValue(), state->audioToneDuration->getValue(),
+                                  state->audioToneDuration->getMaxValue());
+    toneDurationSamples = std::max(2, (int) std::lround(durationMs * audioSampleRate / 1000.0));
+    toneRampSamples = std::max(1, std::min((int) std::lround(ToneRampMs * audioSampleRate / 1000.0), toneDurationSamples / 3));
+
+    const int minFrequency = qBound(state->audioToneMinFrequency->getMinValue(), state->audioToneMinFrequency->getValue(),
+                                    state->audioToneMinFrequency->getMaxValue());
+    const int maxFrequency = qBound(state->audioToneMaxFrequency->getMinValue(), state->audioToneMaxFrequency->getValue(),
+                                    state->audioToneMaxFrequency->getMaxValue());
+    if (minFrequency == toneMinFrequency && maxFrequency == toneMaxFrequency) return;
+    toneMinFrequency = minFrequency;
+    toneMaxFrequency = maxFrequency;
+
+    // Spread pitches evenly on a log scale across the monitored channels: the first channel gets the lowest
+    // frequency and the last gets the highest.  A single channel gets the (geometric) middle of the range.
+    double high = std::min((double) std::max(minFrequency, maxFrequency), 0.45 * audioSampleRate);
+    double low = std::min((double) std::min(minFrequency, maxFrequency), high);
+    const int numVoices = (int) toneVoices.size();
+    for (int v = 0; v < numVoices; ++v) {
+        double frequency = (numVoices == 1) ? std::sqrt(low * high) :
+                                              low * std::pow(high / low, (double) v / (double) (numVoices - 1));
+        toneVoices[v].phaseIncrement = frequency / audioSampleRate;
+    }
+}
+
+void AudioThread::readSpikeOnsetsFromWaveformFifo()
+{
+    updateToneChannels();
+    updateToneFrequencies();
+
+    // For each monitored channel, record the audio sample index at which each detected spike occurred.
+    // Spikes flagged as likely artifacts are skipped.
+    const int numVoices = (int) toneVoices.size();
+    for (int v = 0; v < numVoices; ++v) {
+        toneOnsets[v].clear();
+        if (!toneSpikeWaveforms[v]) continue;
+        waveformFifo->copyDigitalData(WaveformFifo::ReaderAudio, spikeScratch.data(), toneSpikeWaveforms[v], 0, rawBlockSampleSize);
+        for (int i = 0; i < rawBlockSampleSize; ++i) {
+            uint16_t spikeId = spikeScratch[i];
+            if (spikeId != SpikeIdNoSpike && !(spikeId & SpikeIdLikelyArtifact)) {
+                int onset = (int) (i / dataRatio);  // amplifier sample index -> audio sample index
+                toneOnsets[v].push_back(std::min(onset, NumSoundSamples - 1));
+            }
+        }
+    }
+}
+
+void AudioThread::renderSpikeTones()
+{
+    for (int i = 0; i < NumSoundSamples; ++i) {
+        interpFloats[i] = 0.0F;
+    }
+
+    // Mix one voice per monitored channel.  Bursts that run past the end of this block carry over into the next one.
+    const int numVoices = (int) toneVoices.size();
+    for (int v = 0; v < numVoices; ++v) {
+        ToneVoice& voice = toneVoices[v];
+        int position = 0;
+        for (int onset : toneOnsets[v]) {
+            renderToneVoice(voice, position, onset);  // Continue any burst already playing, up to this spike
+            triggerToneVoice(voice);
+            position = onset;
+        }
+        renderToneVoice(voice, position, NumSoundSamples);
+    }
+
+    // Soft limiter, so many overlapping bursts saturate smoothly instead of clipping harshly.
+    for (int i = 0; i < NumSoundSamples; ++i) {
+        interpFloats[i] = std::tanh(interpFloats[i]);
+    }
+
+    convertToSoundBytes(NumSoundSamples);
+}
+
+void AudioThread::triggerToneVoice(ToneVoice& voice) const
+{
+    if (!voice.active) {
+        voice.active = true;
+        voice.elapsed = 0;
+        return;
+    }
+
+    // A spike arrived while this channel's previous burst is still sounding: extend the burst without a jump in
+    // amplitude.  If it's still fading in, let it continue.  Otherwise, re-enter the attack ramp at the current
+    // level (full level maps to the end of the ramp, so a sustained burst simply restarts its sustain).
+    if (voice.elapsed < toneRampSamples) return;
+    double level = toneEnvelope(voice.elapsed);
+    double rampPosition = std::acos(qBound(-1.0, 1.0 - 2.0 * level, 1.0)) / Pi;
+    voice.elapsed = (int) std::lround(rampPosition * toneRampSamples);
+}
+
+void AudioThread::renderToneVoice(ToneVoice& voice, int fromSample, int toSample)
+{
+    for (int i = fromSample; i < toSample && voice.active; ++i) {
+        interpFloats[i] += ToneAmplitude * toneEnvelope(voice.elapsed) * (float) std::sin(TwoPi * voice.phase);
+        voice.phase += voice.phaseIncrement;
+        if (voice.phase >= 1.0) voice.phase -= 1.0;
+        if (++voice.elapsed >= toneDurationSamples) voice.active = false;
+    }
+}
+
+// Raised-cosine attack and release around a flat sustain, so bursts start and stop without clicks.
+float AudioThread::toneEnvelope(int n) const
+{
+    if (n < 0 || n >= toneDurationSamples) return 0.0F;
+    if (n < toneRampSamples) {
+        return (float) (0.5 * (1.0 - std::cos(Pi * n / toneRampSamples)));
+    }
+    int samplesLeft = toneDurationSamples - n;
+    if (samplesLeft < toneRampSamples) {
+        return (float) (0.5 * (1.0 - std::cos(Pi * samplesLeft / toneRampSamples)));
+    }
+    return 1.0F;
+}
+
+void AudioThread::convertToSoundBytes(int numSamples)
+{
     // Convert to correct format for audio output
     // Adapted from Qt example "audiooutput", version 6.8.2
     char *ptr = finalSoundBytesBuffer.data();
-    for (int i = 0; i < soundSamplesCopied; ++i) {
+    for (int i = 0; i < numSamples; ++i) {
         for (int j = 0; j < mFormat.channelCount(); ++j) {
             switch (mFormat.sampleFormat()) {
             case QAudioFormat::UInt8:
