@@ -377,6 +377,8 @@ void CommandParser::executeCommandWithParameterSlot(QString action, QString para
 {
     QString actionLower = action.toLower();
     QString parameterLower = parameter.toLower();
+    // File paths below use 'parameter', not 'parameterLower': lowercasing a path would read or write the wrong
+    // file on case-sensitive filesystems.
 
     if (actionLower == "manualstimtriggeron") {
         controllerInterface->manualStimTriggerOn(parameterLower);
@@ -390,22 +392,22 @@ void CommandParser::executeCommandWithParameterSlot(QString action, QString para
         }
     } else if (actionLower == "loadsettingsfile") {
         if (!state->running) {
-            loadSettingsFileCommand(parameterLower);
+            loadSettingsFileCommand(parameter);
         } else {
             emit TCPErrorSignal("LoadSettingsFile cannot be executed while the board is running");
         }
     } else if (actionLower == "savesettingsfile") {
         // Saving settings only reads state, so it is permitted while the board is running.
-        saveSettingsFileCommand(parameterLower);
+        saveSettingsFileCommand(parameter);
     } else if (actionLower == "loadstimulationsettingsfile") {
         if (!state->running) {
-            loadStimulationSettingsFileCommand(parameterLower);
+            loadStimulationSettingsFileCommand(parameter);
         } else {
             emit TCPErrorSignal("LoadStimulationSettingsFile cannot be executed while the board is running");
         }
     } else if (actionLower == "savestimulationsettingsfile") {
         if (!state->running) {
-            saveStimulationSettingsFileCommand(parameterLower);
+            saveStimulationSettingsFileCommand(parameter);
         } else {
             emit TCPErrorSignal("SaveStimulationSettingsFile cannot be executed while the board is running");
         }
