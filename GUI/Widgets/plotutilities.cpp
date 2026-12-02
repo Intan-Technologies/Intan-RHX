@@ -291,6 +291,12 @@ double PlotDecorator::autoCalculateYAxis(double maxY, std::vector<double>& yAxis
         yAxisTicks.push_back(1.0 * magnitude);
         yAxisTicks.push_back(1.5 * magnitude);
         yAxisTicks.push_back(2.0 * magnitude);
+    } else if (significand > 1.2) {
+        // Without this range, 1.2 < significand <= 1.5 fell through to the 0.2..1.2 tick set below,
+        // making the returned axis maximum (1.2 * magnitude) smaller than maxY and clipping the plot.
+        yAxisTicks.push_back(0.5 * magnitude);
+        yAxisTicks.push_back(1.0 * magnitude);
+        yAxisTicks.push_back(1.5 * magnitude);
     } else {
         yAxisTicks.push_back(0.2 * magnitude);
         yAxisTicks.push_back(0.4 * magnitude);
