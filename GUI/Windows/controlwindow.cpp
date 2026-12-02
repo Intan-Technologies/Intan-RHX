@@ -103,6 +103,7 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
     defaultSettingsAction(nullptr),
     saveSettingsAction(nullptr),
     rescanBeforeRecentLoadAction(nullptr),
+    recordAfterRecentLoadAction(nullptr),
     loadStimSettingsAction(nullptr),
     saveStimSettingsAction(nullptr),
     exitAction(nullptr),
@@ -472,6 +473,14 @@ void ControlWindow::createActions()
     rescanBeforeRecentLoadAction->setCheckable(true);
     rescanBeforeRecentLoadAction->setChecked(QSettings().value("rescanBeforeLoadingRecentSettings", false).toBool());
     connect(rescanBeforeRecentLoadAction, SIGNAL(toggled(bool)), this, SLOT(rescanBeforeRecentLoadSlot(bool)));
+
+    // Shown in the File > Recent Settings submenu (not in test mode, which has no recording). Only takes effect when
+    // Rescan Ports Before Loading is also checked, so it is disabled otherwise. Remembered across sessions in QSettings.
+    recordAfterRecentLoadAction = new QAction(tr("Start Recording After Loading"), this);
+    recordAfterRecentLoadAction->setCheckable(true);
+    recordAfterRecentLoadAction->setChecked(QSettings().value("recordAfterLoadingRecentSettings", false).toBool());
+    recordAfterRecentLoadAction->setEnabled(rescanBeforeRecentLoadAction->isChecked());
+    connect(recordAfterRecentLoadAction, SIGNAL(toggled(bool)), this, SLOT(recordAfterRecentLoadSlot(bool)));
 
     exitAction = new QAction(tr("Exit"), this);
     exitAction->setShortcut(tr("Ctrl+Q"));
@@ -1711,7 +1720,9 @@ void ControlWindow::closeEvent(QCloseEvent *event)
     event->accept();
 }
 
-bool ControlWindow::loadSettingsFile(QString filename, bool silent)
+// If loadedWithWarnings is given, it is set to true when the file loaded but with warnings (other than a software
+// version mismatch, which only goes to the status bar).
+bool ControlWindow::loadSettingsFile(QString filename, bool silent, bool *loadedWithWarnings)
 {
     QString errorMessage;
     bool loadSuccess = state->loadGlobalSettings(filename, errorMessage);
@@ -1734,6 +1745,8 @@ bool ControlWindow::loadSettingsFile(QString filename, bool silent)
             statusBarLabel->setText("<span style=\"color:red\">" + statusText.toHtmlEscaped() + "</span>");
         });
     }
+
+    if (loadedWithWarnings) *loadedWithWarnings = loadSuccess && !errorMessage.isEmpty();
 
     if (!loadSuccess && !silent) {
         SettingsLoadMessageDialog msgBox(tr("Could not load settings file"), filename, errorMessage,
@@ -1837,21 +1850,60 @@ void ControlWindow::loadRecentSettingsFile(const QString &filename)
 
     // Optionally rescan ports first, exactly as if the user had clicked Rescan Ports, so the channel list
     // matches the headstages connected now before the settings file is applied to it.
+    bool rescanned = false;
     if (rescanBeforeRecentLoadAction && rescanBeforeRecentLoadAction->isChecked()) {
         controlPanel->rescanPorts();
+        rescanned = true;
     }
 
     updateForLoad();
-    if (loadSettingsFile(filename)) {
+    bool loadedWithWarnings = false;
+    bool loadSuccess = loadSettingsFile(filename, false, &loadedWithWarnings);
+    if (loadSuccess) {
         rememberSettingsFile(filename);
     }
     updateForStop();
+
+    // Optionally start recording, exactly as if the user had clicked Record, but only if the ports were rescanned and
+    // the file loaded cleanly onto the headstages detected by that rescan. Otherwise say why recording did not start,
+    // so it is never silently skipped.
+    if (rescanned && recordAfterRecentLoadAction && recordAfterRecentLoadAction->isChecked() && recordAction) {
+        QString reason;
+        if (!loadSuccess) {
+            reason = tr("the settings file could not be loaded.");
+        } else if (state->signalSources->numAmplifierChannels() == 0) {
+            reason = tr("no headstages were detected when the ports were rescanned.");
+        } else if (state->hasPendingChannelSettings()) {
+            reason = tr("the settings file includes channels that were not detected when the ports were rescanned.");
+        } else if (loadedWithWarnings) {
+            reason = tr("the settings file loaded with warnings.");
+        } else if (state->running) {
+            reason = tr("the controller is already running.");
+        } else if (!state->filename->isValid()) {
+            reason = tr("no valid recording filename has been selected.");
+        }
+
+        if (reason.isEmpty()) {
+            recordControllerSlot();
+        } else {
+            QMessageBox::warning(this, tr("Recording Not Started"),
+                                 tr("Recording was not started automatically after loading ") +
+                                 QFileInfo(filename).fileName() + tr(", because ") + reason);
+        }
+    }
 }
 
 void ControlWindow::rescanBeforeRecentLoadSlot(bool enable)
 {
     QSettings settings;
     settings.setValue("rescanBeforeLoadingRecentSettings", enable);
+    if (recordAfterRecentLoadAction) recordAfterRecentLoadAction->setEnabled(enable);
+}
+
+void ControlWindow::recordAfterRecentLoadSlot(bool enable)
+{
+    QSettings settings;
+    settings.setValue("recordAfterLoadingRecentSettings", enable);
 }
 
 // Recent settings files are kept per controller type, like settingsDirectory, because a settings file
@@ -1913,6 +1965,7 @@ void ControlWindow::updateRecentSettingsMenu()
         noneAction->setEnabled(false);
         recentSettingsMenu->addSeparator();
         recentSettingsMenu->addAction(rescanBeforeRecentLoadAction);
+        if (recordAction) recentSettingsMenu->addAction(recordAfterRecentLoadAction);
         return;
     }
 
@@ -1928,6 +1981,7 @@ void ControlWindow::updateRecentSettingsMenu()
 
     recentSettingsMenu->addSeparator();
     recentSettingsMenu->addAction(rescanBeforeRecentLoadAction);  // Owned by ControlWindow, so clear() does not delete it.
+    if (recordAction) recentSettingsMenu->addAction(recordAfterRecentLoadAction);  // Same; absent in test mode.
     QAction *clearAction = recentSettingsMenu->addAction(tr("Clear Recent Settings"));
     connect(clearAction, SIGNAL(triggered()), this, SLOT(clearRecentSettingsSlot()));
 }
