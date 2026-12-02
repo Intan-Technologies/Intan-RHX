@@ -74,7 +74,7 @@ public:
     bool ungroupIsPossible() const { return multiColumnDisplay->ungroupIsPossible(); }
 
     void enableSelectedChannels(bool enable) { multiColumnDisplay->enableSelectedChannels(enable); }
-    bool loadSettingsFile(QString filename, bool silent=false);
+    bool loadSettingsFile(QString filename, bool silent=false, bool *loadedWithWarnings=nullptr);
     void restoreDisplaySettings();
 
     void updateForLoad();
@@ -159,6 +159,7 @@ private slots:
     void updateRecentSettingsMenu();
     void clearRecentSettingsSlot();
     void rescanBeforeRecentLoadSlot(bool enable);
+    void recordAfterRecentLoadSlot(bool enable);
     void loadStimSettingsSlot();
     void saveStimSettingsSlot();
     void undoSlot();
@@ -272,6 +273,7 @@ private:
     QAction *defaultSettingsAction;
     QAction *saveSettingsAction;
     QAction *rescanBeforeRecentLoadAction;
+    QAction *recordAfterRecentLoadAction;
     QAction *loadStimSettingsAction;
     QAction *saveStimSettingsAction;
     QAction *exitAction;
