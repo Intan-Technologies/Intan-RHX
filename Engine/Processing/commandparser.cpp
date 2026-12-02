@@ -395,11 +395,8 @@ void CommandParser::executeCommandWithParameterSlot(QString action, QString para
             emit TCPErrorSignal("LoadSettingsFile cannot be executed while the board is running");
         }
     } else if (actionLower == "savesettingsfile") {
-        if (!state->running) {
-            saveSettingsFileCommand(parameterLower);
-        } else {
-            emit TCPErrorSignal("SaveSettingsFile cannot be executed while the board is running");
-        }
+        // Saving settings only reads state, so it is permitted while the board is running.
+        saveSettingsFileCommand(parameterLower);
     } else if (actionLower == "loadstimulationsettingsfile") {
         if (!state->running) {
             loadStimulationSettingsFileCommand(parameterLower);

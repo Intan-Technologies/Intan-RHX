@@ -346,6 +346,7 @@ private:
     QStringList recentSettingsFiles() const;
     void setRecentSettingsFiles(const QStringList &files);
     void rememberSettingsFile(const QString &filename);
+    void saveSettingsToFile(const QString &filename);
     void setRecentSettingsMenuEnabled(bool enabled);
 
     void updateForFilename(bool valid);
