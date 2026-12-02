@@ -39,6 +39,7 @@
 #include "renamechanneldialog.h"
 #include "referenceselectdialog.h"
 #include "controlwindow.h"
+#include "forkversion.h"
 #include "scrollablemessageboxdialog.h"
 #include "settingsloadmessagedialog.h"
 
@@ -320,6 +321,7 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
     } else if (state->getControllerTypeEnum() == ControllerStimRecord) {
         title += tr("Stimulation/Recording Controller");
     }
+    title += " v" + QString(FORK_VERSION_STRING);
 
     if (state->synthetic->getValue()) {
         title += tr(" - Demonstration Mode");
