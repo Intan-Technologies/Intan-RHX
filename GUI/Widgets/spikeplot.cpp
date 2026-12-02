@@ -33,69 +33,16 @@
 #include "rhxglobals.h"
 #include "spikeplot.h"
 
-// True if the snippet, with consecutive samples joined by straight lines, has at least one point inside the box.
-static bool snippetEntersBox(const std::vector<float>& snippet, double t0Msec, double tStepMsec,
-                             const DiscriminatorBox& box)
-{
-    const int n = (int) snippet.size();
-    if (n == 0 || tStepMsec <= 0.0) return false;
-    if (n == 1) {
-        return t0Msec >= box.tMin && t0Msec <= box.tMax && snippet[0] >= box.vMin && snippet[0] <= box.vMax;
-    }
-
-    // Segment k joins samples k and k + 1. Only segments overlapping [tMin, tMax] in time can enter the box.
-    const double lastSegment = (double) (n - 2);
-    const int kFirst = (int) qBound(0.0, std::floor((box.tMin - t0Msec) / tStepMsec), lastSegment);
-    const int kLast = (int) qBound(0.0, std::floor((box.tMax - t0Msec) / tStepMsec), lastSegment);
-    for (int k = kFirst; k <= kLast; ++k) {
-        const double tk = t0Msec + k * tStepMsec;
-        // Part of segment k inside [tMin, tMax], as fractions sA ... sB of the segment.
-        const double sA = std::max(0.0, (box.tMin - tk) / tStepMsec);
-        const double sB = std::min(1.0, (box.tMax - tk) / tStepMsec);
-        if (sA > sB) continue;
-        const double v0 = snippet[k];
-        const double v1 = snippet[k + 1];
-        const double vA = v0 + (v1 - v0) * sA;
-        const double vB = v0 + (v1 - v0) * sB;
-        // Voltage is linear along the segment, so that part covers exactly [min(vA, vB), max(vA, vB)].
-        if (std::max(vA, vB) >= box.vMin && std::min(vA, vB) <= box.vMax) return true;
-    }
-    return false;
-}
-
-bool SpikeDiscriminator::isActive() const
-{
-    for (int u = 0; u < NumUnits; ++u) {
-        if (!boxes[u].empty()) return true;
-    }
-    return false;
-}
-
-int SpikeDiscriminator::classify(const std::vector<float>& snippet, double t0Msec, double tStepMsec) const
-{
-    for (int u = 0; u < NumUnits; ++u) {
-        if (boxes[u].empty()) continue;
-        bool entersAll = true;
-        for (const DiscriminatorBox& box : boxes[u]) {
-            if (!snippetEntersBox(snippet, t0Msec, tStepMsec, box)) {
-                entersAll = false;
-                break;
-            }
-        }
-        if (entersAll) return u + 1;
-    }
-    return 0;
-}
-
 // Scale a color's brightness by value / 255 (spike traces fade with age).
 static QColor fadedColor(const QColor& color, int value)
 {
     return QColor(color.red() * value / 255, color.green() * value / 255, color.blue() * value / 255);
 }
 
-SpikePlot::SpikePlot(SystemState* state_, QWidget *parent) :
+SpikePlot::SpikePlot(SystemState* state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent) :
     QWidget(parent),
     state(state_),
+    discriminatorStore(discriminatorStore_),
     channel(nullptr),
     history(nullptr)
 {
@@ -115,9 +62,11 @@ SpikePlot::SpikePlot(SystemState* state_, QWidget *parent) :
     dragBoxIndex = -1;
     dragEdges = 0;
     dragOriginalBox = DiscriminatorBox{0.0, 0.0, 0.0, 0.0};
+    dragChangedBoxes = false;
 
-    samplesPreDetect = 300;
-    samplesPostDetect = 600;
+    // Same snippet that the discriminator classifies (also used for the ISI and PSTH tools).
+    samplesPreDetect = SpikeDiscriminator::SamplesPreDetect;
+    samplesPostDetect = SpikeDiscriminator::SamplesPostDetect;
 
     latestRmsCalculation = 0.0;
     latestSpikeRateCalculation = 0;
@@ -146,6 +95,7 @@ void SpikePlot::setWaveform(const std::string& waveName)
 {
     cancelDrag();  // A box being edited belongs to the previous channel.
 
+    scopeWaveName = waveName;
     channel = state->signalSources->channelByName(waveName);
     if (channel) {
         state->spikeScopeChannel->setValue(QString::fromStdString(waveName));
@@ -234,7 +184,7 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
 
         // Draw current spike waveforms. With no discriminator boxes on this channel, colors are as before. With boxes,
         // non-artifact spikes are drawn in their unit's color, or dim gray if unsorted; artifacts stay blue.
-        const bool discriminatorActive = history->discriminator.isActive();
+        const bool discriminatorActive = discriminator().isActive();
         length = (int) history->snippets.size();
         for (int i = 0; i < length; ++i) {
             double time = -samplesPreDetect * tStepMsec;
@@ -251,7 +201,7 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
             } else if (discriminatorActive) {
                 int unit = (i < (int) history->unitIds.size()) ? history->unitIds[i] : 0;
                 if (unit > 0) {
-                    painter.setPen(fadedColor(unitColor(unit), value));
+                    painter.setPen(fadedColor(SpikeDiscriminator::unitColor(unit), value));
                     painter.drawPolyline(polyline, snippetLength);
                 } else if (showUnsorted) {
                     int gray = 30 + (int)(0.35 * value);
@@ -270,10 +220,10 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
         // Draw discriminator boxes. In draw-boxes mode, the active unit's boxes are drawn thicker.
         painter.setBrush(Qt::NoBrush);
         for (int unit = 1; unit <= SpikeDiscriminator::NumUnits; ++unit) {
-            QPen pen(unitColor(unit));
+            QPen pen(SpikeDiscriminator::unitColor(unit));
             pen.setWidth((drawBoxesMode && unit == activeUnit) ? 2 : 1);
             painter.setPen(pen);
-            for (const DiscriminatorBox& box : history->discriminator.boxes[unit - 1]) {
+            for (const DiscriminatorBox& box : discriminator().boxes[unit - 1]) {
                 painter.drawRect(boxScreenRect(box));
             }
         }
@@ -386,7 +336,7 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
                      Qt::AlignLeft | Qt::AlignTop, rmsText);
 
     // Write the number of non-artifact spikes now in the scope assigned to each unit that has boxes, and unsorted.
-    if (history && history->discriminator.isActive()) {
+    if (history && discriminator().isActive()) {
         int counts[SpikeDiscriminator::NumUnits + 1] = {};
         for (int unitId : history->unitIds) {
             if (unitId >= 0 && unitId <= SpikeDiscriminator::NumUnits) ++counts[unitId];
@@ -397,9 +347,9 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
         for (int unit = 1; unit <= SpikeDiscriminator::NumUnits + 1; ++unit) {
             QString text;
             if (unit <= SpikeDiscriminator::NumUnits) {
-                if (history->discriminator.boxes[unit - 1].empty()) continue;
+                if (discriminator().boxes[unit - 1].empty()) continue;
                 text = "U" + QString::number(unit) + ": " + QString::number(counts[unit]);
-                painter.setPen(unitColor(unit));
+                painter.setPen(SpikeDiscriminator::unitColor(unit));
             } else {
                 text = tr("Unsorted: ") + QString::number(counts[0]);
                 painter.setPen(Qt::gray);
@@ -421,7 +371,7 @@ void SpikePlot::closeEvent(QCloseEvent *event)
 
 void SpikePlot::mousePressEvent(QMouseEvent* event)
 {
-    if (drawBoxesMode && history) {
+    if (drawBoxesMode && history && channel) {
         updateCoordinateTranslator();
         const QPoint pos = event->position().toPoint();
         int unit, index, edges;
@@ -431,29 +381,32 @@ void SpikePlot::mousePressEvent(QMouseEvent* event)
                 dragUnit = unit;
                 dragBoxIndex = index;
                 dragEdges = edges;
-                dragOriginalBox = history->discriminator.boxes[unit - 1][index];
+                dragOriginalBox = discriminator().boxes[unit - 1][index];
                 dragStartReal = realPointFromScreen(pos);
                 dragMode = (edges != 0) ? DragResizeBox : DragMoveBox;
+                dragChangedBoxes = false;
             } else if (scopeFrame.contains(pos)) {
                 // Start a new box for the active unit.
                 dragStartReal = realPointFromScreen(pos);
                 DiscriminatorBox box{dragStartReal.x(), dragStartReal.x(), dragStartReal.y(), dragStartReal.y()};
-                std::vector<DiscriminatorBox>& boxes = history->discriminator.boxes[activeUnit - 1];
+                std::vector<DiscriminatorBox>& boxes = discriminator().boxes[activeUnit - 1];
                 boxes.push_back(box);
                 dragUnit = activeUnit;
                 dragBoxIndex = (int) boxes.size() - 1;
                 dragEdges = 0;
                 dragOriginalBox = box;
                 dragMode = DragNewBox;
+                dragChangedBoxes = true;  // The unit now has an extra (point) box, which changes its classification.
                 classifySnippets();
             }
         } else if (event->button() == Qt::RightButton) {
             if (dragMode != DragNone) {
                 cancelDrag();  // Right-click during a drag cancels it.
             } else if (hitTestBox(pos, unit, index, edges)) {
-                std::vector<DiscriminatorBox>& boxes = history->discriminator.boxes[unit - 1];
+                std::vector<DiscriminatorBox>& boxes = discriminator().boxes[unit - 1];
                 boxes.erase(boxes.begin() + index);
                 classifySnippets();
+                boxesEdited();
             }
             updateCursorShape(pos);
         }
@@ -490,7 +443,7 @@ void SpikePlot::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
-    std::vector<DiscriminatorBox>& boxes = history->discriminator.boxes[dragUnit - 1];
+    std::vector<DiscriminatorBox>& boxes = discriminator().boxes[dragUnit - 1];
     if (dragBoxIndex < 0 || dragBoxIndex >= (int) boxes.size()) {
         dragMode = DragNone;
         return;
@@ -521,6 +474,10 @@ void SpikePlot::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     box = DiscriminatorBox{std::min(t1, t2), std::max(t1, t2), std::min(v1, v2), std::max(v1, v2)};
+    if (box.tMin != dragOriginalBox.tMin || box.tMax != dragOriginalBox.tMax ||
+            box.vMin != dragOriginalBox.vMin || box.vMax != dragOriginalBox.vMax) {
+        dragChangedBoxes = true;
+    }
     classifySnippets();
     update();
 }
@@ -534,16 +491,18 @@ void SpikePlot::mouseReleaseEvent(QMouseEvent* event)
     updateCoordinateTranslator();
 
     // Discard a new or resized box less than 3 pixels wide or high (e.g., a plain click).
-    std::vector<DiscriminatorBox>& boxes = history->discriminator.boxes[dragUnit - 1];
+    std::vector<DiscriminatorBox>& boxes = discriminator().boxes[dragUnit - 1];
     if ((dragMode == DragNewBox || dragMode == DragResizeBox) &&
             dragBoxIndex >= 0 && dragBoxIndex < (int) boxes.size()) {
         QRect r = boxScreenRect(boxes[dragBoxIndex]);
         if (r.width() < 3 || r.height() < 3) {
             boxes.erase(boxes.begin() + dragBoxIndex);
+            dragChangedBoxes = true;
         }
     }
     dragMode = DragNone;
     classifySnippets();
+    if (dragChangedBoxes) boxesEdited();
     updateCursorShape(event->position().toPoint());
     update();
 }
@@ -646,7 +605,7 @@ bool SpikePlot::updateWaveforms(WaveformFifo* waveformFifo, int numSamples)
                     newSnippet[index++] = waveformFifo->getGpuAmplifierData(WaveformFifo::ReaderDisplay, waveformAddress, i);
                 }
                 const int unitId = (spikeId == (int) SpikeIdLikelyArtifact) ? -1 :
-                        history->discriminator.classify(newSnippet, -samplesPreDetect * tStepMsec, tStepMsec);
+                        discriminator().classify(newSnippet, -samplesPreDetect * tStepMsec, tStepMsec);
                 history->snippets.push_back(newSnippet);
                 history->spikeIds.push_back(spikeId);
                 history->unitIds.push_back(unitId);
@@ -748,8 +707,10 @@ void SpikePlot::clearUnitBoxes(int unit)
 {
     if (!history || unit < 1 || unit > SpikeDiscriminator::NumUnits) return;
     cancelDrag();
-    history->discriminator.boxes[unit - 1].clear();
+    if (discriminator().boxes[unit - 1].empty()) return;
+    discriminator().boxes[unit - 1].clear();
     classifySnippets();
+    boxesEdited();
     update();
 }
 
@@ -757,22 +718,13 @@ void SpikePlot::clearAllUnitBoxes()
 {
     if (!history) return;
     cancelDrag();
+    if (!discriminator().isActive()) return;
     for (int u = 0; u < SpikeDiscriminator::NumUnits; ++u) {
-        history->discriminator.boxes[u].clear();
+        discriminator().boxes[u].clear();
     }
     classifySnippets();
+    boxesEdited();
     update();
-}
-
-QColor SpikePlot::unitColor(int unit)
-{
-    switch (unit) {
-    case 1: return QColor(255, 255, 0);    // Yellow
-    case 2: return QColor(0, 255, 0);      // Green
-    case 3: return QColor(0, 255, 255);    // Cyan
-    case 4: return QColor(255, 0, 255);    // Magenta
-    default: return QColor(128, 128, 128);
-    }
 }
 
 // Screen rectangle of a box, using the same coordinate mapping as the waveforms.
@@ -791,7 +743,7 @@ bool SpikePlot::hitTestBox(const QPoint& pos, int& unit, int& index, int& edges)
     const int Tolerance = 4;  // pixels
     for (int n = 0; n < SpikeDiscriminator::NumUnits; ++n) {
         const int u = (n == 0) ? activeUnit : ((n < activeUnit) ? n : n + 1);
-        const std::vector<DiscriminatorBox>& boxes = history->discriminator.boxes[u - 1];
+        const std::vector<DiscriminatorBox>& boxes = discriminator().boxes[u - 1];
         for (int i = (int) boxes.size() - 1; i >= 0; --i) {
             const QRect r = boxScreenRect(boxes[i]);
             if (!r.adjusted(-Tolerance, -Tolerance, Tolerance, Tolerance).contains(pos)) continue;
@@ -821,11 +773,18 @@ void SpikePlot::classifySnippets()
 {
     if (!history) return;
     const double t0Msec = -samplesPreDetect * tStepMsec;
+    const SpikeDiscriminator& d = discriminator();
     history->unitIds.resize(history->snippets.size());
     for (int i = 0; i < (int) history->snippets.size(); ++i) {
         history->unitIds[i] = (history->spikeIds[i] == (int) SpikeIdLikelyArtifact) ? -1 :
-                history->discriminator.classify(history->snippets[i], t0Msec, tStepMsec);
+                d.classify(history->snippets[i], t0Msec, tStepMsec);
     }
+}
+
+// Report a completed change of the displayed channel's boxes (the ISI and PSTH tools restart that channel).
+void SpikePlot::boxesEdited()
+{
+    if (discriminatorStore) discriminatorStore->notifyBoxesChanged(scopeWaveName);
 }
 
 // Abandon a box draw/move/resize in progress: a new box is removed, and an edited box gets its original extent.
@@ -833,7 +792,7 @@ void SpikePlot::cancelDrag()
 {
     if (dragMode == DragNone) return;
     if (history) {
-        std::vector<DiscriminatorBox>& boxes = history->discriminator.boxes[dragUnit - 1];
+        std::vector<DiscriminatorBox>& boxes = discriminator().boxes[dragUnit - 1];
         if (dragBoxIndex >= 0 && dragBoxIndex < (int) boxes.size()) {
             if (dragMode == DragNewBox) boxes.erase(boxes.begin() + dragBoxIndex);
             else boxes[dragBoxIndex] = dragOriginalBox;
@@ -841,6 +800,8 @@ void SpikePlot::cancelDrag()
     }
     dragMode = DragNone;
     classifySnippets();
+    // Spikes may have been classified by ISI/PSTH with the temporary boxes during the drag.
+    if (dragChangedBoxes) boxesEdited();
     update();
 }
 

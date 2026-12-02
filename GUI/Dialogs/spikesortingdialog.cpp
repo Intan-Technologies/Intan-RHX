@@ -35,14 +35,8 @@
 #include <algorithm>
 #include "spikesortingdialog.h"
 
-static QIcon colorSwatchIcon(const QColor& color)
-{
-    QPixmap pixmap(12, 12);
-    pixmap.fill(color);
-    return QIcon(pixmap);
-}
-
-SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface* controllerInterface_, QWidget *parent) :
+SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface* controllerInterface_,
+                                        SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent) :
     QDialog(parent),
     state(state_),
     controllerInterface(controllerInterface_)
@@ -222,14 +216,16 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     saveSpikeSortingParametersButton = new QPushButton(tr("Save Detection Parameters"), this);
     connect(saveSpikeSortingParametersButton, SIGNAL(clicked(bool)), this, SLOT(saveSpikeSortingParameters()));
 
-    spikePlot = new SpikePlot(state, this);
+    spikePlot = new SpikePlot(state, discriminatorStore_, this);
     connect(spikePlot, SIGNAL(manualThresholdRequested(int)), this, SLOT(setVoltageThreshold(int)));
 
-    // Unit discriminator controls. Display only: units color the Spike Scope traces and are not saved.
+    // Unit discriminator controls. Units color the Spike Scope traces and can be selected in the ISI and PSTH tools.
+    // They never affect recorded data, and boxes are not saved.
     const QString DiscriminatorToolTip =
             tr("Define up to 4 units on this channel with voltage/time boxes. A spike belongs to a unit if its waveform ") +
             tr("passes through every box of that unit; if it qualifies for several units, the lowest-numbered unit wins. ") +
-            tr("Display only: this does not change spike detection, audio, TCP output, or saved data, and boxes are not saved.");
+            tr("Units can be selected in the ISI and PSTH tools; editing a channel's boxes restarts those tools for that channel. ") +
+            tr("This does not change spike detection, audio, TCP output, or recorded data, and boxes are not saved.");
 
     drawBoxesCheckBox = new QCheckBox(tr("Draw Boxes"), this);
     drawBoxesCheckBox->setToolTip(tr("While checked, the mouse edits boxes in the scope: drag to draw a box for the selected unit, ") +
@@ -244,7 +240,7 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     for (int unit = 1; unit <= SpikeDiscriminator::NumUnits; ++unit) {
         QToolButton *unitButton = new QToolButton(this);
         unitButton->setText(QString::number(unit));
-        unitButton->setIcon(colorSwatchIcon(SpikePlot::unitColor(unit)));
+        unitButton->setIcon(SpikeDiscriminator::swatchIcon(SpikeDiscriminator::unitColor(unit)));
         unitButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         unitButton->setCheckable(true);
         unitButton->setToolTip(tr("Draw new boxes for unit ") + QString::number(unit));
@@ -287,7 +283,7 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     QVBoxLayout *discriminatorColumn = new QVBoxLayout;
     discriminatorColumn->addLayout(discriminatorRow1);
     discriminatorColumn->addLayout(discriminatorRow2);
-    QGroupBox *discriminatorGroup = new QGroupBox(tr("Unit Discriminator (display only)"), this);
+    QGroupBox *discriminatorGroup = new QGroupBox(tr("Unit Discriminator (not saved)"), this);
     discriminatorGroup->setToolTip(DiscriminatorToolTip);
     discriminatorGroup->setLayout(discriminatorColumn);
 

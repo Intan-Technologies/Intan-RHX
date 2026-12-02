@@ -41,30 +41,7 @@
 #include "systemstate.h"
 #include "plotutilities.h"
 #include "waveformfifo.h"
-
-// Voltage/time window ("box") discriminator for the Spike Scope display. It is display only: it decides how
-// snippets are colored in the Spike Scope, and never changes detected spikes, the spike raster, audio, TCP
-// output, or saved data. Box definitions are kept in memory only (per channel, for this session).
-struct DiscriminatorBox
-{
-    double tMin;  // Time (ms) relative to the threshold crossing; tMin <= tMax.
-    double tMax;
-    double vMin;  // Voltage (uV); vMin <= vMax.
-    double vMax;
-};
-
-struct SpikeDiscriminator
-{
-    static constexpr int NumUnits = 4;
-    std::vector<DiscriminatorBox> boxes[NumUnits];  // boxes[u - 1] defines unit u.
-
-    bool isActive() const;  // True if any unit has at least one box.
-
-    // Returns the lowest unit number u (1 ... NumUnits) whose boxes are all entered by the snippet, or 0 if
-    // there is none. Sample i of the snippet is at time t0Msec + i * tStepMsec, and consecutive samples are
-    // joined by straight lines, so a box narrower than the sample spacing can still be entered.
-    int classify(const std::vector<float>& snippet, double t0Msec, double tStepMsec) const;
-};
+#include "spikediscriminator.h"
 
 struct SpikePlotHistory
 {
@@ -74,8 +51,6 @@ struct SpikePlotHistory
 
     std::deque<std::vector<float> > snapshotSnippets;
     std::deque<int> snapshotSpikeIds;
-
-    SpikeDiscriminator discriminator;
 };
 
 
@@ -83,7 +58,7 @@ class SpikePlot : public QWidget
 {
     Q_OBJECT
 public:
-    explicit SpikePlot(SystemState* state_, QWidget *parent = nullptr);
+    SpikePlot(SystemState* state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent = nullptr);
     ~SpikePlot();
 
     void setWaveform(const std::string& waveName);
@@ -100,15 +75,15 @@ public:
     // Latest median-based noise estimate (uV) for the displayed channel; negative = not yet measured.
     void setLatestSigma(double sigma) { latestSigmaCalculation = sigma; }
 
-    // Unit discriminator (display only; see SpikeDiscriminator). In draw-boxes mode, left-drag draws a box for
-    // the active unit, dragging a box moves it, dragging its edge or corner resizes it, and right-click deletes
-    // it; clicking no longer sets the threshold. Clear functions act on the displayed channel only.
+    // Unit discriminator boxes (see SpikeDiscriminator). In draw-boxes mode, left-drag draws a box for the active
+    // unit, dragging a box moves it, dragging its edge or corner resizes it, and right-click deletes it; clicking
+    // no longer sets the threshold. Clear functions act on the displayed channel only. Completed edits are
+    // reported through the discriminator store, so the ISI and PSTH tools can restart that channel's statistics.
     void setDrawBoxesMode(bool enabled);
     void setActiveUnit(int unit);  // 1 ... SpikeDiscriminator::NumUnits
     void setShowUnsorted(bool show);
     void clearUnitBoxes(int unit);
     void clearAllUnitBoxes();
-    static QColor unitColor(int unit);
 
     QSize minimumSizeHint() const override;
     QSize sizeHint() const override;
@@ -133,8 +108,10 @@ protected:
 
 private:
     SystemState* state;
+    SpikeDiscriminatorStore* discriminatorStore;
     Channel* channel;
     SpikePlotHistory* history;
+    std::string scopeWaveName;  // Name of the displayed channel (key of its discriminator).
     int samplesPreDetect;
     int samplesPostDetect;
     double tStepMsec;
@@ -169,11 +146,15 @@ private:
     int dragEdges;
     QPointF dragStartReal;
     DiscriminatorBox dragOriginalBox;
+    bool dragChangedBoxes;  // True once the drag in progress has changed any box (classification used it live).
+
+    SpikeDiscriminator& discriminator() const { return discriminatorStore->discriminator(scopeWaveName); }
 
     QRect boxScreenRect(const DiscriminatorBox& box) const;
     bool hitTestBox(const QPoint& pos, int& unit, int& index, int& edges) const;
     QPointF realPointFromScreen(const QPoint& pos) const;
     void classifySnippets();
+    void boxesEdited();
     void cancelDrag();
     void updateCursorShape(const QPoint& pos);
 };

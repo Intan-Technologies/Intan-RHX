@@ -41,18 +41,22 @@
 #include "plotutilities.h"
 #include "waveformfifo.h"
 #include "rhxglobals.h"
+#include "spikediscriminator.h"
 
 class PSTHPlot : public QWidget
 {
     Q_OBJECT
 public:
-    explicit PSTHPlot(SystemState* state_, QWidget *parent = nullptr);
+    PSTHPlot(SystemState* state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent = nullptr);
 
     void setWaveform(const std::string& waveName_);
     QString getWaveform() const { return QString::fromStdString(waveName); }
     bool updateWaveforms(WaveformFifo* waveformFifo, int numSamples);
     void resetPSTH();
     void deleteLastRaster();
+
+    // Spike category shown and saved: SpikeDiscriminator::AllSpikesCategory, a unit, or UnsortedCategory.
+    void setCategory(int category_);
 
     bool saveMatFile(const QString& fileName) const;
     bool saveCsvFile(QString fileName) const;
@@ -63,6 +67,7 @@ public:
 
 public slots:
     void updateFromState();
+    void discriminatorBoxesChanged(const QString& channelName);
 
 protected:
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -72,11 +77,17 @@ protected:
 
 private:
     SystemState* state;
+    SpikeDiscriminatorStore* discriminatorStore;
     std::string waveName;
 
+    // spikeTrainQueue and rasters hold the spike category of each sample (0 = no spike or likely artifact,
+    // 1 ... NumUnits = unit, UnsortedCategory), so the displayed category can be switched without losing trials.
     std::deque<uint16_t> spikeTrainQueue;
     std::deque<uint16_t> digitalWaveformQueue;
     std::vector<std::vector<uint8_t> > rasters;
+    int category;
+    SpikeCategoryClassifier classifier;
+    std::vector<uint8_t> spikeCategories;
     std::vector<uint16_t> triggerWaveform;
     std::vector<float> histogram;
     std::vector<float> histogramTScale;
@@ -108,6 +119,8 @@ private:
     void resizeRasters();
     void redrawRasterImage();
     void calculateHistogram();
+    bool inCategory(uint8_t spikeCategory) const
+        { return spikeCategory != 0 && (category == SpikeDiscriminator::AllSpikesCategory || spikeCategory == category); }
 };
 
 #endif // PSTHPLOT_H

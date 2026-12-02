@@ -59,6 +59,7 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
     psthDialog(nullptr),
     spectrogramDialog(nullptr),
     spikeSortingDialog(nullptr),
+    discriminatorStore(nullptr),
     fileMenu(nullptr),
     displayMenu(nullptr),
     channelMenu(nullptr),
@@ -151,6 +152,9 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
 
 {
     setAcceptDrops(true);
+
+    // Unit discriminator boxes outlive the Spike Scope, ISI, and PSTH dialogs (which may be deleted and recreated).
+    discriminatorStore = new SpikeDiscriminatorStore(this);
 
     // For test mode, set removed UI elements to nullptr
     if (state->testMode->getValue()) {
@@ -1196,7 +1200,7 @@ void ControlWindow::spectrogram()
 void ControlWindow::psth()
 {
     if (!psthDialog) {
-        psthDialog = new PSTHDialog(state, this);
+        psthDialog = new PSTHDialog(state, discriminatorStore, this);
         controllerInterface->setPSTHDialog(psthDialog);
     }
     psthDialog->activate();
@@ -1205,7 +1209,7 @@ void ControlWindow::psth()
 void ControlWindow::isi()
 {
     if (!isiDialog) {
-        isiDialog = new ISIDialog(state, this);
+        isiDialog = new ISIDialog(state, discriminatorStore, this);
         controllerInterface->setISIDialog(isiDialog);
     }
     isiDialog->activate();
@@ -1301,7 +1305,7 @@ void ControlWindow::performance()
 void ControlWindow::spikeSorting()
 {
     if (!spikeSortingDialog) {
-        spikeSortingDialog = new SpikeSortingDialog(state, controllerInterface, this);
+        spikeSortingDialog = new SpikeSortingDialog(state, controllerInterface, discriminatorStore, this);
         controllerInterface->setSpikeSortingDialog(spikeSortingDialog);
     }
     spikeSortingDialog->activate();

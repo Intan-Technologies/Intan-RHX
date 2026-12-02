@@ -33,7 +33,7 @@
 #include "signalsources.h"
 #include "isidialog.h"
 
-ISIDialog::ISIDialog(SystemState *state_, QWidget *parent) :
+ISIDialog::ISIDialog(SystemState *state_, SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent) :
     QDialog(parent),
     state(state_)
 {
@@ -46,6 +46,13 @@ ISIDialog::ISIDialog(SystemState *state_, QWidget *parent) :
 
     setToSelectedButton = new QPushButton(tr("Set to Selected"), this);
     connect(setToSelectedButton, SIGNAL(clicked()), this, SLOT(setToSelected()));
+
+    categoryComboBox = new QComboBox(this);
+    SpikeDiscriminator::setupCategoryComboBox(categoryComboBox);
+    categoryComboBox->setToolTip(tr("Spikes to include. Units are defined with boxes in the Spike Scope; ") +
+                                 tr("all categories are accumulated, so switching keeps the data. ") +
+                                 tr("Spikes flagged as likely artifacts are never included."));
+    connect(categoryComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(setCategory(int)));
 
     timeSpanComboBox = new QComboBox(this);
     state->tSpanISI->setupComboBox(timeSpanComboBox);
@@ -78,7 +85,7 @@ ISIDialog::ISIDialog(SystemState *state_, QWidget *parent) :
     saveButton = new QPushButton(tr("Save Data"), this);
     connect(saveButton, SIGNAL(clicked()), this, SLOT(saveData()));
 
-    isiPlot = new ISIPlot(state, this);
+    isiPlot = new ISIPlot(state, discriminatorStore_, this);
 
     QHBoxLayout *channelRow = new QHBoxLayout;
     channelRow->addWidget(channelName);
@@ -96,6 +103,13 @@ ISIDialog::ISIDialog(SystemState *state_, QWidget *parent) :
     channelColumn->addLayout(setRow);
     QGroupBox *channelGroup = new QGroupBox(tr("Channel"), this);
     channelGroup->setLayout(channelColumn);
+
+    QHBoxLayout *categoryRow = new QHBoxLayout;
+    categoryRow->addWidget(new QLabel(tr("Unit"), this));
+    categoryRow->addWidget(categoryComboBox);
+    categoryRow->addStretch(1);
+    QGroupBox *categoryGroup = new QGroupBox(tr("Spikes"), this);
+    categoryGroup->setLayout(categoryRow);
 
     QHBoxLayout *timeSpanRow = new QHBoxLayout;
     timeSpanRow->addWidget(new QLabel(tr("Time Span"), this));
@@ -119,6 +133,7 @@ ISIDialog::ISIDialog(SystemState *state_, QWidget *parent) :
 
     QVBoxLayout *leftColumn = new QVBoxLayout;
     leftColumn->addWidget(channelGroup);
+    leftColumn->addWidget(categoryGroup);
     leftColumn->addWidget(timeScaleGroup);
     leftColumn->addWidget(yAxisGroup);
     leftColumn->addWidget(clearISIPushButton);

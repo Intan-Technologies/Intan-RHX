@@ -53,6 +53,7 @@
 #include "psthdialog.h"
 #include "spectrogramdialog.h"
 #include "spikesortingdialog.h"
+#include "spikediscriminator.h"
 #include "xmlinterface.h"
 #include "stimparametersclipboard.h"
 #include "statusbars.h"
@@ -224,6 +225,7 @@ private:
     PSTHDialog *psthDialog;
     SpectrogramDialog *spectrogramDialog;
     SpikeSortingDialog *spikeSortingDialog;
+    SpikeDiscriminatorStore *discriminatorStore;  // Unit boxes per channel, shared by Spike Scope, ISI, and PSTH.
 
     QMenu *fileMenu;
     QMenu *displayMenu;

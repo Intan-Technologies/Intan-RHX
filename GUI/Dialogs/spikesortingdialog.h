@@ -53,7 +53,8 @@ class SpikeSortingDialog : public QDialog
 {
     Q_OBJECT
 public:
-    SpikeSortingDialog(SystemState* state_, ControllerInterface* controllerInterface_, QWidget *parent = nullptr);
+    SpikeSortingDialog(SystemState* state_, ControllerInterface* controllerInterface_,
+                       SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent = nullptr);
     ~SpikeSortingDialog();
 
     void dragEnterEvent(QDragEnterEvent *event) override;

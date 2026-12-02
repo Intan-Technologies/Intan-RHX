@@ -126,6 +126,7 @@ SOURCES += main.cpp \
     GUI/Widgets/scrollbar.cpp \
     GUI/Widgets/smartspinbox.cpp \
     GUI/Widgets/spikegradient.cpp \
+    GUI/Widgets/spikediscriminator.cpp \
     GUI/Widgets/spikeplot.cpp \
     GUI/Widgets/statusbars.cpp \
     GUI/Widgets/stimfigure.cpp \
@@ -247,6 +248,7 @@ HEADERS += \
     GUI/Widgets/scrollbar.h \
     GUI/Widgets/smartspinbox.h \
     GUI/Widgets/spikegradient.h \
+    GUI/Widgets/spikediscriminator.h \
     GUI/Widgets/spikeplot.h \
     GUI/Widgets/statusbars.h \
     GUI/Widgets/stimfigure.h \
