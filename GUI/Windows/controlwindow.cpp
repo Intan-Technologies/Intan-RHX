@@ -969,7 +969,7 @@ void ControlWindow::updateForRun()
     loadSettingsAction->setEnabled(false);
     setRecentSettingsMenuEnabled(false);
     defaultSettingsAction->setEnabled(false);
-    saveSettingsAction->setEnabled(false);
+    // Save Settings stays enabled while running; saveSettingsSlot() uses a non-blocking dialog.
 
     changeBackgroundColorAction->setEnabled(false);
 
@@ -1947,16 +1947,27 @@ void ControlWindow::saveSettingsSlot()
     QSettings settings;
     settings.beginGroup(ControllerTypeSettingsGroup[(int)state->getControllerTypeEnum()]);
     QString defaultDirectory = settings.value("settingsDirectory", ".").toString();
+    settings.endGroup();
 
-    QString filename = QFileDialog::getSaveFileName(this, "Save Settings As", defaultDirectory, "XML files (*.xml)");
+    // Saving settings is allowed while the controller is running. Show the file dialog with open() rather than
+    // exec()/getSaveFileName(): a blocking dialog would start a nested event loop inside the processEvents() call in
+    // ControllerInterface::runController(), suspending the display loop so ReaderDisplay stops freeing WaveformFifo
+    // data for as long as the dialog stays open. open() returns immediately and the run loop keeps going.
+    QFileDialog* fileDialog = new QFileDialog(this, "Save Settings As", defaultDirectory, "XML files (*.xml)");
+    fileDialog->setAcceptMode(QFileDialog::AcceptSave);
+    fileDialog->setAttribute(Qt::WA_DeleteOnClose);
+    // fileSelected is not emitted if the user clicks 'cancel'.
+    connect(fileDialog, &QFileDialog::fileSelected, this, &ControlWindow::saveSettingsToFile);
+    fileDialog->open();
+}
 
-    // If user clicked 'cancel', then abort.
-    if (filename.isEmpty()) {
-        settings.endGroup();
-        return;
-    }
+void ControlWindow::saveSettingsToFile(const QString &filename)
+{
+    if (filename.isEmpty()) return;
 
     QFileInfo fileInfo(filename);
+    QSettings settings;
+    settings.beginGroup(ControllerTypeSettingsGroup[(int)state->getControllerTypeEnum()]);
     settings.setValue("settingsDirectory", fileInfo.absolutePath());
     settings.endGroup();
 
