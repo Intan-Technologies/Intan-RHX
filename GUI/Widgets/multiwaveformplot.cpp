@@ -751,11 +751,15 @@ void MultiWaveformPlot::paintEvent(QPaintEvent* /* event */)
         // Draw display trigger line.
         drawTriggerLine(painter, regionTimeAxis1.left());
 
-        // Draw y = 0 baseline.
+        // Draw y = 0 baseline. The waveforms are already on this pixmap, so skip it for an enabled block-style
+        // digital waveform, whose blocks it would cross.
         if (hoverWaveIndex.index >= 0 && cursorInWaveformArea && !dragState.dragging) {
-            yPosition = listManager->displayedWaveform(hoverWaveIndex)->yCoord;
-            painter.setPen(QColor(72, 72, 72));
-            painter.drawLine(QPoint(regionWaveforms1.left(), yPosition), QPoint(regionWaveforms1.right() - 1, yPosition));
+            const DisplayedWaveform* wave = listManager->displayedWaveform(hoverWaveIndex);
+            if (!(wave->isEnabled() && wave->channel && wave->channel->isDigitalBlockStyle())) {
+                yPosition = wave->yCoord;
+                painter.setPen(QColor(72, 72, 72));
+                painter.drawLine(QPoint(regionWaveforms1.left(), yPosition), QPoint(regionWaveforms1.right() - 1, yPosition));
+            }
         }
 
         // Draw grouping markers.

@@ -1107,6 +1107,22 @@ void WaveformDisplayManager::drawDigitalBlocks(QPainter &painter, const Waveform
     int rangeStart[2], rangeEnd[2];
     int numRanges = getDrawRanges(rangeStart, rangeEnd);
 
+    // Subtle midline across the full trace width, in a color halfway between the trace and the background.
+    // It is drawn first, so that the blocks cover it.
+    const QColor BackgroundColor = QColor(state->backgroundColor->getValueString());
+    QColor midColor((color.red() + BackgroundColor.red()) / 2, (color.green() + BackgroundColor.green()) / 2,
+                    (color.blue() + BackgroundColor.blue()) / 2);
+    painter.setPen(midColor);
+    bool partial = (!state->rollMode->getValue() || state->sweeping) && useVerticalLines &&
+            state->plottingMode->getValue() != "Original" && !needsFullRedraw;
+    if (partial) {
+        for (int r = 0; r < numRanges; ++r) {
+            painter.drawLine(QPointF(xForIndex(rangeStart[r], x0), yMid), QPointF(xForIndex(rangeEnd[r], x0), yMid));
+        }
+    } else {
+        painter.drawLine(QPointF((float) x0, yMid), QPointF((float) (x0 + widthInPixels), yMid));
+    }
+
     // Filled blocks where the line is active.
     for (int r = 0; r < numRanges; ++r) {
         int runStart = -1;
@@ -1121,22 +1137,6 @@ void WaveformDisplayManager::drawDigitalBlocks(QPainter &painter, const Waveform
                 runStart = -1;
             }
         }
-    }
-
-    // Subtle midline across the full trace width, in a color halfway between the trace and the background
-    // so it remains visible both inside and outside blocks.
-    const QColor BackgroundColor = QColor(state->backgroundColor->getValueString());
-    QColor midColor((color.red() + BackgroundColor.red()) / 2, (color.green() + BackgroundColor.green()) / 2,
-                    (color.blue() + BackgroundColor.blue()) / 2);
-    painter.setPen(midColor);
-    bool partial = (!state->rollMode->getValue() || state->sweeping) && useVerticalLines &&
-            state->plottingMode->getValue() != "Original" && !needsFullRedraw;
-    if (partial) {
-        for (int r = 0; r < numRanges; ++r) {
-            painter.drawLine(QPointF(xForIndex(rangeStart[r], x0), yMid), QPointF(xForIndex(rangeEnd[r], x0), yMid));
-        }
-    } else {
-        painter.drawLine(QPointF((float) x0, yMid), QPointF((float) (x0 + widthInPixels), yMid));
     }
 }
 
