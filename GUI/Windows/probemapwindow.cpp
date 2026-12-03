@@ -234,6 +234,11 @@ QSize ProbeMapWindow::sizeHint() const
 
 void ProbeMapWindow::dragEnterEvent(QDragEnterEvent *event)
 {
+    // Loading a file is not allowed while the controller is running (the Load button or menu item is disabled then).
+    // Refuse a dropped file too: loading can also open a blocking message box, which suspends the display loop in
+    // ControllerInterface::runController() until it is closed (Software Buffer Overrun Error after 15 s).
+    if (state->running) return;
+
     if (event->mimeData()->hasUrls()) {
         // Only accept events with a single local file url
         if (event->mimeData()->urls().size() == 1) {

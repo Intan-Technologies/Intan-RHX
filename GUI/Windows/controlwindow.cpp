@@ -435,6 +435,11 @@ ControlWindow::~ControlWindow()
 
 void ControlWindow::dragEnterEvent(QDragEnterEvent *event)
 {
+    // Loading a file is not allowed while the controller is running (the Load button or menu item is disabled then).
+    // Refuse a dropped file too: loading can also open a blocking message box, which suspends the display loop in
+    // ControllerInterface::runController() until it is closed (Software Buffer Overrun Error after 15 s).
+    if (state->running) return;
+
     if (event->mimeData()->hasUrls()) {
         // Only accept events with a single local file url
         if (event->mimeData()->urls().size() == 1) {
@@ -446,6 +451,7 @@ void ControlWindow::dragEnterEvent(QDragEnterEvent *event)
 
 void ControlWindow::dropEvent(QDropEvent *event)
 {
+    if (state->running) return;  // A run started after the drag entered the window; see dragEnterEvent().
     if (stimParamWarning()) return;
 
     updateForLoad();
@@ -993,6 +999,8 @@ void ControlWindow::updateForRun()
     // Save Settings stays enabled while running; saveSettingsSlot() uses a non-blocking dialog.
 
     changeBackgroundColorAction->setEnabled(false);
+    // Turning logging on opens two blocking dialogs (see enableLoggingSlot()), which would suspend the display loop.
+    if (enableLoggingAction) enableLoggingAction->setEnabled(false);
 
     if (state->getControllerTypeEnum() == ControllerStimRecord) {
         loadStimSettingsAction->setEnabled(false);
@@ -1115,6 +1123,7 @@ void ControlWindow::updateForStop()
     saveSettingsAction->setEnabled(true);
 
     changeBackgroundColorAction->setEnabled(true);
+    if (enableLoggingAction) enableLoggingAction->setEnabled(true);
 
     if (state->getControllerTypeEnum() == ControllerStimRecord) {
         loadStimSettingsAction->setEnabled(true);
@@ -1143,8 +1152,15 @@ void ControlWindow::stopAndReportAnyErrors()
 {
     updateForStop();
     if (!queuedErrorMessage.isEmpty()) {
-        QMessageBox::critical(this, tr("Error"), queuedErrorMessage);
+        // Take the message before showing it, and show it with open() rather than a blocking message box. A blocking
+        // box runs a nested event loop right here, at the end of ControllerInterface::runController(). A run started
+        // from inside that loop (e.g. by a remote 'set runmode run' command) is then stacked on top of the box: the
+        // box cannot return until that run ends, and when it ends this function would report the same message again.
+        const QString message = queuedErrorMessage;
         queuedErrorMessage.clear();
+        QMessageBox* messageBox = new QMessageBox(QMessageBox::Critical, tr("Error"), message, QMessageBox::Ok, this);
+        messageBox->setAttribute(Qt::WA_DeleteOnClose);
+        messageBox->open();
     }
 }
 
@@ -1291,7 +1307,15 @@ void ControlWindow::openIntanWebsite()
 
 void ControlWindow::about()
 {
-    QMessageBox::about(this, tr("About Intan RHX Software"),
+    // Help > About is available while the controller is running, so show it with open() rather than the blocking
+    // QMessageBox::about(), which would suspend the display loop in ControllerInterface::runController() for as long
+    // as the box stays open (see saveSettingsSlot()).
+    QMessageBox* aboutBox = new QMessageBox(this);
+    aboutBox->setAttribute(Qt::WA_DeleteOnClose);
+    aboutBox->setWindowTitle(tr("About Intan RHX Software"));
+    const int iconSize = style()->pixelMetric(QStyle::PM_MessageBoxIconSize, nullptr, this);
+    aboutBox->setIconPixmap(windowIcon().pixmap(iconSize, iconSize));
+    aboutBox->setText(
                        tr("<h2>Intan RHX Data Acquisition Software</h2>"
                        "<p>Version ") + SoftwareVersion +
                        tr("<p>Copyright ") + CopyrightSymbol + " " + ApplicationCopyrightYear + tr(" Intan Technologies"
@@ -1309,6 +1333,7 @@ void ControlWindow::about()
                        "but WITHOUT ANY WARRANTY; without even the implied warranty of "
                        "MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the "
                        "GNU General Public License for more details."));
+    aboutBox->open();
 }
 
 void ControlWindow::performance()
@@ -2354,8 +2379,13 @@ void ControlWindow::changeBackgroundColor()
 
 void ControlWindow::openDigitalDisplayDialog()
 {
-    DigitalDisplayDialog digitalDisplayDialog(state, this);
-    digitalDisplayDialog.exec();
+    // This dialog is available while the controller is running, so it must not block: exec() would start a nested
+    // event loop inside the processEvents() call in ControllerInterface::runController() and suspend the display loop,
+    // and after 15 s without ReaderDisplay freeing WaveformFifo data the run is stopped with a Software Buffer Overrun
+    // Error (see saveSettingsSlot()). open() returns immediately; the dialog applies its settings itself.
+    DigitalDisplayDialog* digitalDisplayDialog = new DigitalDisplayDialog(state, this);
+    digitalDisplayDialog->setAttribute(Qt::WA_DeleteOnClose);
+    digitalDisplayDialog->open();
 }
 
 void ControlWindow::setSpikeThresholds()
