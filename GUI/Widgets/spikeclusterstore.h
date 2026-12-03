@@ -160,8 +160,9 @@ public:
     // Second status line: the channels the model uses (or training will use), and a warning if the model is stale.
     QString detailText(const std::string& channelName) const;
 
-    // True if the channel's model no longer fits its spikes: clearly fewer are sorted into units than when it
-    // was trained (waveforms drifted, or the threshold was changed), or the threshold polarity was reversed.
+    // True if the channel's model may no longer fit its spikes: the detection threshold is not the one it was
+    // trained with (changed by more than a quarter, or reversed), or clearly fewer spikes are sorted into units
+    // than when it was trained (the waveforms have drifted).
     bool stale(const std::string& channelName) const;
 
     // True if the channel's model uses neighbor channels (classifySnippet() then cannot be used).
@@ -240,6 +241,9 @@ private:
         bool negative = true;                   // Spike peak is the minimum (negative threshold) or the maximum.
         int numTrainingSpikes = 0;
         int serial = 0;                         // See modelSerial().
+        int thresholdMicroVolts = 0;            // Detection threshold of the sorted channel during training.
+        float artifactFraction = 0.0F;          // Share of the detections seen in training that were flagged as
+                                                // likely artifacts, which are never sorted.
         QString neighborNote;                   // Why neighbors that were asked for are not used, if so.
         SpikeClusterMath::Model model;
     };
@@ -254,6 +258,9 @@ private:
         std::vector<float> invSigma;
         bool negative = true;
         float thresholdInSigma = 0.0F;
+        int thresholdMicroVolts = 0;
+        int numDetections = 0;        // Detections scanned for training, and how many of them were flagged as
+        int numArtifacts = 0;         // likely artifacts (and so left out).
         bool measured = false;        // Noise sigmas and polarity have been measured.
         bool scanStarted = false;
         int64_t nextSample = 0;       // Absolute index of the next sample to scan for spikes.

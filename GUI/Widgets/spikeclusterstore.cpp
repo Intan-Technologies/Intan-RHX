@@ -72,6 +72,13 @@ static const int RecentReportSpikes = 100;       // Fewest recent spikes for whi
 static const int StaleMinSpikes = 200;
 static const double StaleMinExpectedSorted = 20.0;
 static const double StaleSortedRatio = 0.5;
+// A model is also reported as stale if the detection threshold has moved by more than this fraction since training
+// (an automatic threshold wanders by a few percent, which is fine).
+static const double StaleThresholdChangeFraction = 0.25;
+
+// Spikes flagged as likely artifacts are not sorted. If at least this share of a channel's detections were
+// flagged during training, the status says so: with a low artifact threshold these can be its largest units.
+static const double ArtifactNoteFraction = 0.2;
 
 static const qint64 StatusIntervalMsec = 250;
 static const double MicroVoltsPerLsb = 0.195;
@@ -222,6 +229,9 @@ void SpikeClusterStore::requestTraining(const std::string& channelName, const Sp
     entry.measured = false;
     entry.scanStarted = false;
     entry.samplesScanned = 0;
+    entry.thresholdMicroVolts = 0;
+    entry.numDetections = 0;
+    entry.numArtifacts = 0;
     entry.training.clear();
     entry.numCollected = 0;
     entry.jobId = 0;  // A fit already running for this channel is now out of date; its result will be dropped.
@@ -375,6 +385,11 @@ QString SpikeClusterStore::detailText(const std::string& channelName) const
         text += tr("Training on: ") + channelListText(entry.channelNames);
         if (!entry.neighborNote.isEmpty()) text += " (" + entry.neighborNote + ")";
     } else if (entry.fitted) {
+        // Said before the channel list, which can be long: this is the less expected of the two.
+        if (entry.fitted->artifactFraction >= ArtifactNoteFraction) {
+            text += QString::number(qRound(100.0 * entry.fitted->artifactFraction)) +
+                    tr("% of this channel's spikes are flagged as artifacts (Artifact Threshold) and are not sorted.  ");
+        }
         text += tr("Channels: ") + channelListText(entry.fitted->channelNames);
         if (!entry.fitted->neighborNote.isEmpty()) text += " (" + entry.fitted->neighborNote + ")";
     }
@@ -390,6 +405,14 @@ bool SpikeClusterStore::staleReason(const std::string& channelName, const Entry&
     if (channel && channel->getSpikeThreshold() != 0 && (channel->getSpikeThreshold() < 0) != entry.fitted->negative) {
         reason = tr("the threshold polarity has changed");
         return true;
+    }
+    const int trainedThreshold = entry.fitted->thresholdMicroVolts;
+    if (channel && trainedThreshold != 0) {
+        const double change = std::fabs((double) (channel->getSpikeThreshold() - trainedThreshold));
+        if (change > std::max(StaleThresholdChangeFraction * std::fabs((double) trainedThreshold), 2.0)) {
+            reason = tr("it was trained with the threshold at ") + QString::number(trainedThreshold) + " " + MicroVoltsSymbol;
+            return true;
+        }
     }
     if (entry.recentTotal < StaleMinSpikes) return false;
     const double expectedSorted = (1.0 - (double) entry.fitted->model.trainingUnsortedFraction) * entry.recentTotal;
@@ -786,6 +809,7 @@ void SpikeClusterStore::collect(const std::string& channelName, Entry& entry, co
         const int threshold = channel->getSpikeThreshold();
         entry.negative = threshold < 0;
         entry.thresholdInSigma = (float) threshold * entry.invSigma[0];
+        entry.thresholdMicroVolts = threshold;
         entry.measured = true;
 
         // Then start with the spikes already in memory, so that training does not begin from nothing.
@@ -810,7 +834,12 @@ void SpikeClusterStore::collect(const std::string& channelName, Entry& entry, co
     float* raw = rawBuffer.data();
     for (int t = tBegin; t < tEnd; ++t) {
         const uint16_t spikeId = waveformFifo->getDigitalData(WaveformFifo::ReaderDisplay, raster, t);
-        if (spikeId == SpikeIdNoSpike || (spikeId & SpikeIdLikelyArtifact)) continue;
+        if (spikeId == SpikeIdNoSpike) continue;
+        ++entry.numDetections;
+        if (spikeId & SpikeIdLikelyArtifact) {
+            ++entry.numArtifacts;
+            continue;
+        }
         const int previous = t - (SnippetSize + 1);  // Second detection of one waveform: see classifyAtUntimed().
         if (previous >= -numWordsInMemory &&
                 waveformFifo->getDigitalData(WaveformFifo::ReaderDisplay, raster, previous) != SpikeIdNoSpike) continue;
@@ -923,6 +952,8 @@ void SpikeClusterStore::collectFitResults()
         fitted->negative = entry.negative;
         fitted->numTrainingSpikes = (int) result.units.size();
         fitted->serial = result.id;
+        fitted->thresholdMicroVolts = entry.thresholdMicroVolts;
+        fitted->artifactFraction = (entry.numDetections > 0) ? (float) entry.numArtifacts / (float) entry.numDetections : 0.0F;
         fitted->neighborNote = entry.neighborNote;
         fitted->model = std::move(result.model);
         // Retraining: keep the numbers (colors) of units that are still there.
