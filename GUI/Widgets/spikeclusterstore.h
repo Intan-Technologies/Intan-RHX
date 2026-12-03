@@ -64,11 +64,19 @@ class SystemState;
 //
 // Workflow for one channel: requestTraining() -> spikes are collected by update() -> a model is fitted in the
 // background -> spikes are classified with that fixed model until it is cleared or replaced by retraining.
+//
+// Neighbors: a channel can be sorted together with the channels of its nearest sites in the probe map (see
+// SpikeClusterOptions). A spike is then described by its waveform on all of those channels, which separates
+// units that look alike on one channel but are picked up differently by the sites around it. The probe map is
+// only read, when training is requested; neighbors that turn out not to pick up the channel's spikes are left
+// out when the model is fitted.
 
 struct SpikeClusterOptions
 {
     int fixedUnits = 0;          // 0 = find the number of units automatically; 1 ... 4 = exactly that many.
     bool hashToUnsorted = true;  // Automatic mode: leave clusters hugging the detection threshold unsorted.
+    int numNeighbors = 0;        // Channels of the nearest probe map sites to sort with: 0 ... 4.
+    double maxNeighborDistance = 0.0;  // Farthest neighbor site, in the units of the probe map; 0 = no limit.
 };
 
 struct SpikeClusterPoint  // One spike in principal component space, for the scatter plot.
@@ -149,6 +157,19 @@ public:
     Phase phase(const std::string& channelName) const;
     QString statusText(const std::string& channelName) const;
 
+    // Second status line: the channels the model uses (or training will use), and a warning if the model is stale.
+    QString detailText(const std::string& channelName) const;
+
+    // True if the channel's model no longer fits its spikes: clearly fewer are sorted into units than when it
+    // was trained (waveforms drifted, or the threshold was changed), or the threshold polarity was reversed.
+    bool stale(const std::string& channelName) const;
+
+    // True if the channel's model uses neighbor channels (classifySnippet() then cannot be used).
+    bool usesNeighbors(const std::string& channelName) const;
+
+    // Identifies the channel's current model: changes whenever it is replaced; zero if there is none.
+    int modelSerial(const std::string& channelName) const;
+
     // Option, for all channels: show units as colored ticks in the spike rasters of the main display.
     bool colorRasters() const { return colorRastersEnabled; }
     void setColorRasters(bool enabled);
@@ -218,6 +239,8 @@ private:
         std::vector<float> invSigma;            // 1 / noise sigma (uV) of each channel.
         bool negative = true;                   // Spike peak is the minimum (negative threshold) or the maximum.
         int numTrainingSpikes = 0;
+        int serial = 0;                         // See modelSerial().
+        QString neighborNote;                   // Why neighbors that were asked for are not used, if so.
         SpikeClusterMath::Model model;
     };
 
@@ -238,6 +261,11 @@ private:
         std::vector<float> training;  // Raw features (uV), numCollected x rawDim.
         int numCollected = 0;
         int jobId = 0;                // Fit job whose result is awaited (phase Fitting).
+        QString neighborNote;         // Why neighbors that were asked for are not used, if so.
+
+        // How the model in use is doing: counts over roughly the last thousand spikes classified with it.
+        int recentTotal = 0;
+        int recentUnsorted = 0;
 
         std::shared_ptr<const Fitted> fitted;  // Model in use; null if none.
         QString message;                       // Why the last training attempt failed, if it did.
@@ -280,6 +308,11 @@ private:
 
     void recount();
     bool supported() const { return windowLength > 0; }
+    std::vector<std::string> findNeighbors(const std::string& channelName, const SpikeClusterOptions& options,
+                                           QString& note) const;
+    bool waveformAvailable(const WaveformFifo* waveformFifo, const std::string& channelName) const;
+    bool staleReason(const std::string& channelName, const Entry& entry, QString& reason) const;
+    static QString channelListText(const std::vector<std::string>& channelNames);
     bool resolve(const WaveformFifo* waveformFifo, const std::vector<std::string>& channelNames,
                  const uint16_t*& raster, GpuWaveformAddress* addresses) const;
 

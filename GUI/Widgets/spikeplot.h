@@ -48,6 +48,7 @@ struct SpikePlotHistory
     std::deque<std::vector<float> > snippets;
     std::deque<int> spikeIds;
     std::deque<int> unitIds;  // Parallel to snippets: unit 1 ... NumUnits, 0 = unsorted, -1 = artifact (not classified).
+    int labelSerial = 0;      // SpikeClusterStore::modelSerial() of the automatic model unitIds were assigned with.
 
     std::deque<std::vector<float> > snapshotSnippets;
     std::deque<int> snapshotSpikeIds;

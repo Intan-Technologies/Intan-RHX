@@ -111,6 +111,24 @@ int classify(const Model& model, const float* feature, float scores[NumScores]);
 // numbers (and so their colors). units, if given, holds labels from fit() and is renumbered the same way.
 void matchUnitNumbers(Model& model, const Model& previous, std::vector<uint8_t>* units);
 
+// For choosing neighbor channels: the typical amplitude (signed, in the units of the features) of one channel at
+// the time of the spike peak. features holds numSpikes rows of rowLength values; the channel's window of
+// windowLength samples starts at windowStart in each row, and the spikes peak at peakIndex of a window. The
+// value at the peak is averaged with the samples next to it (a spike may peak slightly earlier or later on
+// another site), and then over the spikes, leaving out the fraction trimFraction of them at each extreme.
+// On a channel that does not pick up the spikes the result is close to zero, because noise averages out; the
+// trimming keeps occasional large events that all channels share (artifacts) from making every channel look
+// like a neighbor.
+double typicalPeakAmplitude(const std::vector<float>& features, int numSpikes, int rowLength, int windowStart,
+                            int windowLength, int peakIndex, double trimFraction);
+
+// Removes channels from a multi-channel feature set, in place. features holds numSpikes rows of numChannels
+// windows of windowLength values each; afterwards every row holds only the windows of the channels listed in
+// kept (channel indices in ascending order), and features has been shortened to match. Returns false, changing
+// nothing, if the arguments do not fit together.
+bool keepChannels(std::vector<float>& features, int numSpikes, int numChannels, int windowLength,
+                  const std::vector<int>& kept);
+
 }
 
 #endif // SPIKECLUSTERMATH_H

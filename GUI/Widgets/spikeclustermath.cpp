@@ -868,4 +868,54 @@ void matchUnitNumbers(Model& model, const Model& previous, std::vector<uint8_t>*
     }
 }
 
+double typicalPeakAmplitude(const std::vector<float>& features, int numSpikes, int rowLength, int windowStart,
+                            int windowLength, int peakIndex, double trimFraction)
+{
+    if (numSpikes <= 0 || windowLength <= 0 || rowLength <= 0 || windowStart < 0 || windowStart + windowLength > rowLength ||
+            features.size() < (size_t) numSpikes * (size_t) rowLength) return 0.0;
+    const int peak = std::min(std::max(peakIndex, 0), windowLength - 1);
+    const int first = std::max(0, peak - 1);
+    const int last = std::min(windowLength - 1, peak + 1);
+    std::vector<float> amplitudes(numSpikes);
+    for (int i = 0; i < numSpikes; ++i) {
+        const float* window = features.data() + (size_t) i * rowLength + windowStart;
+        float sum = 0.0F;
+        for (int j = first; j <= last; ++j) sum += window[j];
+        amplitudes[i] = sum / (float) (last - first + 1);
+    }
+    std::sort(amplitudes.begin(), amplitudes.end());
+    const double fraction = std::min(std::max(trimFraction, 0.0), 0.45);
+    const int trim = (int) (fraction * numSpikes);
+    double total = 0.0;
+    for (int i = trim; i < numSpikes - trim; ++i) total += amplitudes[i];
+    return total / (double) (numSpikes - 2 * trim);
+}
+
+bool keepChannels(std::vector<float>& features, int numSpikes, int numChannels, int windowLength,
+                  const std::vector<int>& kept)
+{
+    if (numSpikes < 0 || numChannels <= 0 || windowLength <= 0) return false;
+    const size_t rowLength = (size_t) numChannels * (size_t) windowLength;
+    if (features.size() < (size_t) numSpikes * rowLength) return false;
+    for (size_t k = 0; k < kept.size(); ++k) {
+        if (kept[k] < 0 || kept[k] >= numChannels) return false;
+        if (k > 0 && kept[k] <= kept[k - 1]) return false;
+    }
+
+    // Every window moves towards the start of the buffer (or stays where it is), and windows are moved in
+    // order, so nothing that is still needed gets overwritten.
+    const size_t newRowLength = kept.size() * (size_t) windowLength;
+    float* data = features.data();
+    for (int i = 0; i < numSpikes; ++i) {
+        const float* source = data + (size_t) i * rowLength;
+        float* destination = data + (size_t) i * newRowLength;
+        for (size_t k = 0; k < kept.size(); ++k) {
+            const float* window = source + (size_t) kept[k] * windowLength;
+            std::copy(window, window + windowLength, destination + k * (size_t) windowLength);
+        }
+    }
+    features.resize((size_t) numSpikes * newRowLength);
+    return true;
+}
+
 }

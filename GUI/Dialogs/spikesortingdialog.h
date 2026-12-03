@@ -188,9 +188,12 @@ private:
     QPushButton *automaticClearButton;
     QComboBox *automaticUnitsComboBox;
     QCheckBox *automaticHashCheckBox;
+    QSpinBox *automaticNeighborsSpinBox;
+    QDoubleSpinBox *automaticDistanceSpinBox;
     QCheckBox *colorRastersCheckBox;
     QCheckBox *scatterCheckBox;
     QLabel *automaticStatusLabel;
+    QLabel *automaticDetailLabel;
     SpikeClusterScatter *scatterPlot;
 
     void updateAutomaticUnitsControls();

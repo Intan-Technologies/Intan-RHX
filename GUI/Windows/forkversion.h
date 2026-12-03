@@ -40,7 +40,7 @@
 //   minor - new features or behavior changes (resets patch to 0)
 //   patch - bug fixes and cosmetic/aesthetic changes
 #define FORK_VERSION_MAJOR 2
-#define FORK_VERSION_MINOR 3
+#define FORK_VERSION_MINOR 4
 #define FORK_VERSION_PATCH 0
 
 #define FORK_VERSION_STR_HELPER(x) #x

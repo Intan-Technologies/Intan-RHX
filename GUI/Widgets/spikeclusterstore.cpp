@@ -59,6 +59,20 @@ static const int MaxCollectPerUpdate = 64;       // Spikes copied per channel pe
 static const double BusyOnPercent = 15.0;
 static const double BusyOffPercent = 5.0;
 
+// Neighbors: a neighbor channel is used only if it picks up the sorted channel's spikes. This is measured on the
+// training spikes as the typical amplitude at the time of the spike peak (see SpikeClusterMath::typicalPeakAmplitude()),
+// which must be at least this fraction of the sorted channel's own.
+static const double NeighborMinAmplitudeRatio = 0.25;
+static const double NeighborTrimFraction = 0.1;  // Share of spikes ignored at each extreme.
+
+// Stale models: of the last RecentWindowSpikes or so spikes classified, the model is reported as stale if fewer
+// than StaleSortedRatio times the number expected from training were sorted into units.
+static const int RecentWindowSpikes = 1024;
+static const int RecentReportSpikes = 100;       // Fewest recent spikes for which "now" figures are shown.
+static const int StaleMinSpikes = 200;
+static const double StaleMinExpectedSorted = 20.0;
+static const double StaleSortedRatio = 0.5;
+
 static const qint64 StatusIntervalMsec = 250;
 static const double MicroVoltsPerLsb = 0.195;
 
@@ -198,6 +212,12 @@ void SpikeClusterStore::requestTraining(const std::string& channelName, const Sp
     Entry& entry = entries[channelName];
     entry.options = options;
     entry.channelNames.assign(1, channelName);
+    entry.neighborNote.clear();
+    if (supported()) {
+        // The probe map is read here only: the model keeps the names of the channels, not the map.
+        const std::vector<std::string> neighbors = findNeighbors(channelName, options, entry.neighborNote);
+        entry.channelNames.insert(entry.channelNames.end(), neighbors.begin(), neighbors.end());
+    }
     entry.invSigma.clear();
     entry.measured = false;
     entry.scanStarted = false;
@@ -287,8 +307,11 @@ QString SpikeClusterStore::statusText(const std::string& channelName) const
         } else {
             text = tr("Active: ") + QString::number(model.numUnits) + (model.numUnits == 1 ? tr(" unit") : tr(" units"));
         }
-        text += tr(", ") + QString::number(qRound(100.0 * model.trainingUnsortedFraction)) + tr("% unsorted, from ") +
-                QString::number(entry.fitted->numTrainingSpikes) + tr(" spikes");
+        text += tr(", ") + QString::number(qRound(100.0 * model.trainingUnsortedFraction)) + tr("% unsorted");
+        if (entry.recentTotal >= RecentReportSpikes) {
+            text += tr(" (now ") + QString::number(qRound(100.0 * entry.recentUnsorted / entry.recentTotal)) + tr("%)");
+        }
+        text += tr(", from ") + QString::number(entry.fitted->numTrainingSpikes) + tr(" spikes");
     }
 
     QString progress;
@@ -323,6 +346,145 @@ QString SpikeClusterStore::statusText(const std::string& channelName) const
         text += "  [" + QString::number(workMsecPerSec, 'f', (workMsecPerSec < 9.95) ? 2 : 0) + tr(" ms/s]");
     }
     return text;
+}
+
+QString SpikeClusterStore::channelListText(const std::vector<std::string>& channelNames)
+{
+    QString text;
+    for (size_t c = 0; c < channelNames.size(); ++c) {
+        if (c == 1) text += " + ";
+        else if (c > 1) text += ", ";
+        text += QString::fromStdString(channelNames[c]);
+    }
+    return text;
+}
+
+QString SpikeClusterStore::detailText(const std::string& channelName) const
+{
+    std::map<std::string, Entry>::const_iterator it = entries.find(channelName);
+    if (it == entries.end()) return QString();
+    const Entry& entry = it->second;
+
+    QString text;
+    QString reason;
+    if (staleReason(channelName, entry, reason)) {
+        text = tr("Model may be out of date (") + reason + tr("): Retrain.  ");
+    }
+    if (entry.phase == Collecting || entry.phase == Fitting) {
+        // The channels the model being trained will use, unless some are left out when it is fitted.
+        text += tr("Training on: ") + channelListText(entry.channelNames);
+        if (!entry.neighborNote.isEmpty()) text += " (" + entry.neighborNote + ")";
+    } else if (entry.fitted) {
+        text += tr("Channels: ") + channelListText(entry.fitted->channelNames);
+        if (!entry.fitted->neighborNote.isEmpty()) text += " (" + entry.fitted->neighborNote + ")";
+    }
+    return text;
+}
+
+// A model is stale if the threshold polarity is no longer the one its spikes were aligned with, or if clearly
+// fewer of the spikes classified lately were sorted into units than its training spikes were.
+bool SpikeClusterStore::staleReason(const std::string& channelName, const Entry& entry, QString& reason) const
+{
+    if (!entry.fitted) return false;
+    Channel* channel = state->signalSources->channelByName(channelName);
+    if (channel && channel->getSpikeThreshold() != 0 && (channel->getSpikeThreshold() < 0) != entry.fitted->negative) {
+        reason = tr("the threshold polarity has changed");
+        return true;
+    }
+    if (entry.recentTotal < StaleMinSpikes) return false;
+    const double expectedSorted = (1.0 - (double) entry.fitted->model.trainingUnsortedFraction) * entry.recentTotal;
+    const double sorted = (double) (entry.recentTotal - entry.recentUnsorted);
+    if (expectedSorted >= StaleMinExpectedSorted && sorted < StaleSortedRatio * expectedSorted) {
+        reason = tr("fewer spikes are sorted than in training");
+        return true;
+    }
+    return false;
+}
+
+bool SpikeClusterStore::stale(const std::string& channelName) const
+{
+    std::map<std::string, Entry>::const_iterator it = entries.find(channelName);
+    if (it == entries.end()) return false;
+    QString reason;
+    return staleReason(channelName, it->second, reason);
+}
+
+bool SpikeClusterStore::usesNeighbors(const std::string& channelName) const
+{
+    std::map<std::string, Entry>::const_iterator it = entries.find(channelName);
+    return it != entries.end() && it->second.fitted && it->second.fitted->channelNames.size() > 1;
+}
+
+int SpikeClusterStore::modelSerial(const std::string& channelName) const
+{
+    std::map<std::string, Entry>::const_iterator it = entries.find(channelName);
+    return (it != entries.end() && it->second.fitted) ? it->second.fitted->serial : 0;
+}
+
+// The channels of the probe map sites nearest to the given channel's site, nearest first: at most
+// options.numNeighbors, no farther than options.maxNeighborDistance (if set), on the same probe map page, and
+// only enabled amplifier channels. Sites are matched to channels by native name, as the Probe Map window does.
+// If the result has fewer channels than were asked for because of the probe map, note says why.
+std::vector<std::string> SpikeClusterStore::findNeighbors(const std::string& channelName,
+                                                         const SpikeClusterOptions& options, QString& note) const
+{
+    std::vector<std::string> neighbors;
+    const int wanted = qBound(0, options.numNeighbors, MaxChannels - 1);
+    if (wanted == 0) return neighbors;
+
+    const ProbeMapSettings& probeMap = state->probeMapSettings;
+    if (probeMap.pages.isEmpty()) {
+        note = tr("no probe map loaded");
+        return neighbors;
+    }
+
+    const QString name = QString::fromStdString(channelName);
+    for (const Page& page : probeMap.pages) {
+        // The channel's own site on this page, if it has one.
+        const ElectrodeSite* ownSite = nullptr;
+        for (const Port& port : page.ports) {
+            for (const ElectrodeSite& site : port.electrodeSites) {
+                if (!ownSite && site.nativeName == name) ownSite = &site;
+            }
+        }
+        if (!ownSite) continue;
+
+        std::vector<std::pair<double, std::string> > candidates;  // Distance, channel name.
+        for (const Port& port : page.ports) {
+            for (const ElectrodeSite& site : port.electrodeSites) {
+                if (site.nativeName == name) continue;
+                const double dx = (double) site.x - (double) ownSite->x;
+                const double dy = (double) site.y - (double) ownSite->y;
+                const double distance = std::sqrt(dx * dx + dy * dy);
+                if (!(distance >= 0.0)) continue;  // Not a number.
+                if (options.maxNeighborDistance > 0.0 && distance > options.maxNeighborDistance) continue;
+                const std::string siteName = site.nativeName.toStdString();
+                Channel* channel = state->signalSources->channelByName(siteName);
+                if (!channel || channel->getSignalType() != AmplifierSignal || !channel->isEnabled()) continue;
+                candidates.push_back(std::make_pair(distance, siteName));
+            }
+        }
+        // Nearest first; sites at the same distance in name order, so that the choice is repeatable.
+        std::sort(candidates.begin(), candidates.end());
+        for (const std::pair<double, std::string>& candidate : candidates) {
+            if ((int) neighbors.size() >= wanted) break;
+            if (std::find(neighbors.begin(), neighbors.end(), candidate.second) != neighbors.end()) continue;
+            neighbors.push_back(candidate.second);
+        }
+        if (neighbors.empty()) {
+            note = (options.maxNeighborDistance > 0.0) ? tr("no enabled sites within the maximum distance") :
+                                                         tr("no other enabled sites on its probe map page");
+        }
+        return neighbors;
+    }
+    note = tr("channel is not in the probe map");
+    return neighbors;
+}
+
+bool SpikeClusterStore::waveformAvailable(const WaveformFifo* waveformFifo, const std::string& channelName) const
+{
+    const std::string waveName = channelName + "|HIGH";
+    return waveformFifo->gpuWaveformPresent(waveName) && waveformFifo->getGpuWaveformAddress(waveName).waveformIndex >= 0;
 }
 
 const std::vector<SpikeClusterPoint>* SpikeClusterStore::scatterPoints(const std::string& channelName, int& serial) const
@@ -496,7 +658,19 @@ int SpikeClusterStore::classifyAtUntimed(const ChannelReader& reader, const Wave
         float* destination = feature + (size_t) c * windowLength;
         for (int i = 0; i < windowLength; ++i) destination[i] = scale * source[i];
     }
-    return SpikeClusterMath::classify(fitted.model, feature, scores);
+    const int unit = SpikeClusterMath::classify(fitted.model, feature, scores);
+
+    // Keep track of how many spikes the model sorts into units, to tell when it has gone stale. A spike may
+    // be counted more than once (the Spike Scope, ISI, PSTH and the display each classify it), which leaves
+    // the proportion unchanged. Halving the counts now and then makes old spikes count less.
+    Entry* entry = reader.entry;
+    ++entry->recentTotal;
+    if (unit == 0) ++entry->recentUnsorted;
+    if (entry->recentTotal >= RecentWindowSpikes) {
+        entry->recentTotal /= 2;
+        entry->recentUnsorted /= 2;
+    }
+    return unit;
 }
 
 void SpikeClusterStore::appendScatter(const ChannelReader& reader, const float scores[SpikeClusterMath::NumScores], int unit)
@@ -569,11 +743,19 @@ void SpikeClusterStore::collect(const std::string& channelName, Entry& entry, co
     const uint16_t* raster = nullptr;
     GpuWaveformAddress addresses[MaxChannels] = {};
     Channel* channel = state->signalSources->channelByName(channelName);
+    if (!entry.measured && entry.channelNames.size() > 1) {
+        // Neighbors whose waveforms are not available are left out. (The sorted channel itself is required.)
+        std::vector<std::string> available(1, entry.channelNames[0]);
+        for (size_t c = 1; c < entry.channelNames.size(); ++c) {
+            if (waveformAvailable(waveformFifo, entry.channelNames[c])) available.push_back(entry.channelNames[c]);
+        }
+        entry.channelNames.swap(available);
+    }
     if (!channel || !resolve(waveformFifo, entry.channelNames, raster, addresses)) {
         failTraining(channelName, entry, tr("channel is not available"));
         return;
     }
-    const int numChannels = (int) entry.channelNames.size();
+    int numChannels = (int) entry.channelNames.size();
     const int lookAhead = searchSamples + samplesPostPeak + 1;
 
     int budget = MaxCollectPerUpdate;
@@ -581,14 +763,25 @@ void SpikeClusterStore::collect(const std::string& channelName, Entry& entry, co
         // First, estimate each channel's noise, and note the detection polarity. This needs some data in memory.
         const int numWords = std::min(numWordsInMemory, (int) std::ceil(SigmaWindowSeconds * sampleRate));
         if (numWords < (int) std::ceil(MinSigmaWindowSeconds * sampleRate)) return;  // Try again next refresh.
-        entry.invSigma.assign(numChannels, 1.0F);
+        std::vector<std::string> usable;
+        entry.invSigma.clear();
         for (int c = 0; c < numChannels; ++c) {
             const double sigma = measureSigma(waveformFifo, addresses[c], numWords);
-            if (!(sigma > 0.0)) {
+            if (sigma > 0.0) {
+                usable.push_back(entry.channelNames[c]);
+                entry.invSigma.push_back((float) (1.0 / sigma));
+            } else if (c == 0) {
                 failTraining(channelName, entry, tr("no signal on ") + QString::fromStdString(entry.channelNames[c]));
                 return;
+            }  // A neighbor with no signal (e.g., a channel that is not connected) is left out.
+        }
+        if ((int) usable.size() != numChannels) {
+            entry.channelNames.swap(usable);
+            numChannels = (int) entry.channelNames.size();
+            if (!resolve(waveformFifo, entry.channelNames, raster, addresses)) {
+                failTraining(channelName, entry, tr("channel is not available"));
+                return;
             }
-            entry.invSigma[c] = (float) (1.0 / sigma);
         }
         const int threshold = channel->getSpikeThreshold();
         entry.negative = threshold < 0;
@@ -641,6 +834,36 @@ void SpikeClusterStore::collect(const std::string& channelName, Entry& entry, co
 // Hands the collected spikes to the fit thread. The features are divided by each channel's noise sigma here.
 void SpikeClusterStore::startFit(const std::string& channelName, Entry& entry)
 {
+    const int numCollectedChannels = (int) entry.channelNames.size();
+    const int collectedDim = numCollectedChannels * windowLength;
+
+    // Neighbors are worth their extra dimensions only if they pick up this channel's spikes: those on which the
+    // spikes are typically much smaller than on the sorted channel are left out.
+    std::vector<int> kept(1, 0);
+    std::vector<std::string> leftOut;
+    if (numCollectedChannels > 1) {
+        const double ownAmplitude = std::fabs(SpikeClusterMath::typicalPeakAmplitude(entry.training, entry.numCollected,
+                                                collectedDim, 0, windowLength, samplesPrePeak, NeighborTrimFraction));
+        for (int c = 1; c < numCollectedChannels; ++c) {
+            const double amplitude = std::fabs(SpikeClusterMath::typicalPeakAmplitude(entry.training, entry.numCollected,
+                                             collectedDim, c * windowLength, windowLength, samplesPrePeak, NeighborTrimFraction));
+            if (ownAmplitude > 0.0 && amplitude >= NeighborMinAmplitudeRatio * ownAmplitude) kept.push_back(c);
+            else leftOut.push_back(entry.channelNames[c]);
+        }
+    }
+    // Close up the training set over the channels left out. (If that fails, which it should not, all are kept.)
+    if (!leftOut.empty() && SpikeClusterMath::keepChannels(entry.training, entry.numCollected, numCollectedChannels,
+                                                           windowLength, kept)) {
+        std::vector<std::string> names;
+        std::vector<float> scales;
+        for (int index : kept) {
+            names.push_back(entry.channelNames[index]);
+            scales.push_back(entry.invSigma[index]);
+        }
+        entry.channelNames.swap(names);
+        entry.invSigma.swap(scales);
+        entry.neighborNote = tr("left out, too little of these spikes: ") + channelListText(leftOut).replace(" + ", ", ");
+    }
     const int numChannels = (int) entry.channelNames.size();
     const int dim = numChannels * windowLength;
 
@@ -699,6 +922,8 @@ void SpikeClusterStore::collectFitResults()
         fitted->invSigma = entry.invSigma;
         fitted->negative = entry.negative;
         fitted->numTrainingSpikes = (int) result.units.size();
+        fitted->serial = result.id;
+        fitted->neighborNote = entry.neighborNote;
         fitted->model = std::move(result.model);
         // Retraining: keep the numbers (colors) of units that are still there.
         if (entry.fitted && entry.fitted->channelNames == fitted->channelNames) {
@@ -707,6 +932,8 @@ void SpikeClusterStore::collectFitResults()
         entry.fitted = fitted;
         entry.message.clear();
         entry.numCollected = 0;
+        entry.recentTotal = 0;
+        entry.recentUnsorted = 0;
 
         // The scatter plot starts with the (most recent) training spikes, as the new model labels them.
         const int numSpikes = (int) result.units.size();

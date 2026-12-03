@@ -826,6 +826,12 @@ void SpikePlot::classifySnippets()
     const SpikeDiscriminator& d = discriminator();
     SpikeClusterStore* clusterStore = discriminatorStore->clusters();
     const bool useModel = clusterStore->hasModel(scopeWaveName);
+    // A model that uses neighbor channels cannot sort a spike again from the snippet kept here, which has this
+    // channel only. Spikes that were sorted with the same model when they arrived keep that result; spikes
+    // from before the model was fitted become unsorted.
+    const int serial = useModel ? clusterStore->modelSerial(scopeWaveName) : 0;
+    const bool keepLabels = useModel && clusterStore->usesNeighbors(scopeWaveName) && history->labelSerial == serial;
+    const int numLabeled = (int) history->unitIds.size();
     history->unitIds.resize(history->snippets.size());
     for (int i = 0; i < (int) history->snippets.size(); ++i) {
         int unitId;
@@ -836,12 +842,15 @@ void SpikePlot::classifySnippets()
             const std::vector<float>& snippet = history->snippets[i];
             unitId = clusterStore->classifySnippet(scopeWaveName, snippet.data(), (int) snippet.size(),
                                                    samplesPreDetect, scores);
-            if (unitId == SpikeClusterStore::NotClassifiable) unitId = 0;
+            if (unitId == SpikeClusterStore::NotClassifiable) {
+                unitId = (keepLabels && i < numLabeled && history->unitIds[i] > 0) ? history->unitIds[i] : 0;
+            }
         } else {
             unitId = d.classify(history->snippets[i], t0Msec, tStepMsec);
         }
         history->unitIds[i] = unitId;
     }
+    history->labelSerial = serial;
 }
 
 // Report a completed change of the displayed channel's boxes (the ISI and PSTH tools restart that channel).

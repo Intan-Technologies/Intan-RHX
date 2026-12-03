@@ -299,7 +299,8 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
             tr("and groups them into clusters; every later spike is then assigned to the nearest cluster, or left ") +
             tr("unsorted if it is far from all of them. The model is fixed once trained: use Retrain if the waveforms ") +
             tr("drift. While a channel has a model, it is used instead of that channel's boxes, and by the ISI and ") +
-            tr("PSTH tools. ") +
+            tr("PSTH tools. With Neighbors above zero and a probe map loaded, the waveforms on the nearest sites are ") +
+            tr("used as well. ") +
             tr("This is a monitoring aid, not spike sorting for analysis. It does not change spike detection, audio, ") +
             tr("TCP output, or recorded data, and models are not saved.");
 
@@ -332,6 +333,29 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     automaticHashCheckBox->setEnabled(automaticUnitsComboBox->currentIndex() == 0);  // Only used with Auto.
     connect(automaticHashCheckBox, SIGNAL(clicked(bool)), this, SLOT(automaticUnitsOptionsChanged()));
 
+    automaticNeighborsSpinBox = new QSpinBox(this);
+    automaticNeighborsSpinBox->setRange(0, SpikeClusterStore::MaxChannels - 1);
+    automaticNeighborsSpinBox->setValue(qBound(0, settings.value("spikeScopeAutomaticUnits/neighbors", 2).toInt(),
+                                               SpikeClusterStore::MaxChannels - 1));
+    automaticNeighborsSpinBox->setToolTip(tr("Number of neighboring channels to sort this channel together with at the next ") +
+                                          tr("Train: the channels of the nearest sites on the same page of the probe map ") +
+                                          tr("(Tools > Probe Map). Neighbors that do not pick up this channel's spikes are ") +
+                                          tr("left out automatically. Without a probe map, or with 0, the channel is sorted ") +
+                                          tr("alone."));
+    connect(automaticNeighborsSpinBox, SIGNAL(valueChanged(int)), this, SLOT(automaticUnitsOptionsChanged()));
+
+    automaticDistanceSpinBox = new QDoubleSpinBox(this);
+    automaticDistanceSpinBox->setRange(0.0, 100000.0);
+    automaticDistanceSpinBox->setDecimals(1);
+    automaticDistanceSpinBox->setSingleStep(5.0);
+    automaticDistanceSpinBox->setSpecialValueText(tr("Any"));
+    automaticDistanceSpinBox->setValue(qBound(0.0, settings.value("spikeScopeAutomaticUnits/maxNeighborDistance", 0.0).toDouble(),
+                                              100000.0));
+    automaticDistanceSpinBox->setToolTip(tr("Farthest site that may be used as a neighbor, in the units of the probe map's ") +
+                                         tr("site coordinates. Any: no limit."));
+    automaticDistanceSpinBox->setEnabled(automaticNeighborsSpinBox->value() > 0);  // Only used with neighbors.
+    connect(automaticDistanceSpinBox, SIGNAL(valueChanged(double)), this, SLOT(automaticUnitsOptionsChanged()));
+
     colorRastersCheckBox = new QCheckBox(tr("Color Rasters"), this);
     colorRastersCheckBox->setChecked(settings.value("spikeScopeAutomaticUnits/colorRasters", true).toBool());
     colorRastersCheckBox->setToolTip(tr("In the main display, draw the spike raster (SPK) ticks of channels that have a ") +
@@ -346,7 +370,12 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     scatterCheckBox->setToolTip(tr("Show this channel's spikes in principal component space, colored by unit"));
     connect(scatterCheckBox, SIGNAL(toggled(bool)), this, SLOT(toggleScatter(bool)));
 
+    // The status lines change often and can be long (channel lists): they must not resize the dialog. Text that
+    // does not fit is cut off, and shown in full in the tooltip.
     automaticStatusLabel = new QLabel(tr("Off"), this);
+    automaticStatusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    automaticDetailLabel = new QLabel(this);
+    automaticDetailLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 
     scatterPlot = new SpikeClusterScatter(discriminatorStore->clusters(), this);
     scatterPlot->setVisible(scatterCheckBox->isChecked());
@@ -366,9 +395,19 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     automaticRow1->addWidget(colorRastersCheckBox);
     automaticRow1->addWidget(scatterCheckBox);
 
+    QHBoxLayout *automaticRow2 = new QHBoxLayout;
+    automaticRow2->addWidget(new QLabel(tr("Neighbors"), this));
+    automaticRow2->addWidget(automaticNeighborsSpinBox);
+    automaticRow2->addSpacing(10);
+    automaticRow2->addWidget(new QLabel(tr("Max Distance"), this));
+    automaticRow2->addWidget(automaticDistanceSpinBox);
+    automaticRow2->addStretch(1);
+
     QVBoxLayout *automaticColumn = new QVBoxLayout;
     automaticColumn->addLayout(automaticRow1);
+    automaticColumn->addLayout(automaticRow2);
     automaticColumn->addWidget(automaticStatusLabel);
+    automaticColumn->addWidget(automaticDetailLabel);
     QGroupBox *automaticGroup = new QGroupBox(tr("Automatic Units (PCA clustering, not saved)"), this);
     automaticGroup->setToolTip(AutomaticToolTip);
     automaticGroup->setLayout(automaticColumn);
@@ -945,6 +984,8 @@ void SpikeSortingDialog::trainAutomaticUnits()
         SpikeClusterOptions options;
         options.fixedUnits = automaticUnitsComboBox->currentIndex();  // 0 = Auto
         options.hashToUnsorted = automaticHashCheckBox->isChecked();
+        options.numNeighbors = automaticNeighborsSpinBox->value();
+        options.maxNeighborDistance = automaticDistanceSpinBox->value();
         clusters->requestTraining(channelName, options);
     }
     updateAutomaticUnitsControls();
@@ -963,6 +1004,9 @@ void SpikeSortingDialog::automaticUnitsOptionsChanged()
     QSettings settings;
     settings.setValue("spikeScopeAutomaticUnits/units", automaticUnitsComboBox->currentIndex());
     settings.setValue("spikeScopeAutomaticUnits/ignoreThresholdCluster", automaticHashCheckBox->isChecked());
+    settings.setValue("spikeScopeAutomaticUnits/neighbors", automaticNeighborsSpinBox->value());
+    settings.setValue("spikeScopeAutomaticUnits/maxNeighborDistance", automaticDistanceSpinBox->value());
+    automaticDistanceSpinBox->setEnabled(automaticNeighborsSpinBox->value() > 0);
     automaticHashCheckBox->setEnabled(automaticUnitsComboBox->currentIndex() == 0);  // Only used with Auto.
 }
 
@@ -1001,7 +1045,18 @@ void SpikeSortingDialog::updateAutomaticUnitsControls()
     else if (clusters->hasModel(channelName)) buttonText = tr("Retrain");
     if (automaticTrainButton->text() != buttonText) automaticTrainButton->setText(buttonText);
     const QString status = clusters->statusText(channelName);
-    if (automaticStatusLabel->text() != status) automaticStatusLabel->setText(status);
+    if (automaticStatusLabel->text() != status) {
+        automaticStatusLabel->setText(status);
+        automaticStatusLabel->setToolTip(status);
+    }
+    const QString detail = clusters->detailText(channelName);
+    if (automaticDetailLabel->text() != detail) {
+        automaticDetailLabel->setText(detail);
+        automaticDetailLabel->setToolTip(detail);
+    }
+    // A model that no longer fits the channel's spikes is pointed out in color.
+    const QString detailStyle = clusters->stale(channelName) ? "color: #E08000;" : "";
+    if (automaticDetailLabel->styleSheet() != detailStyle) automaticDetailLabel->setStyleSheet(detailStyle);
 }
 
 void SpikeSortingDialog::updateTitle()
