@@ -32,8 +32,11 @@
 #define MULTICOLUMNDISPLAY_H
 
 #include <QtWidgets>
+#include <QPointer>
 #include "waveformdisplaymanager.h"
 #include "waveformdisplaycolumn.h"
+
+class SpikeClusterStore;
 
 class MultiColumnDisplay : public QWidget
 {
@@ -56,6 +59,9 @@ public:
     void updateHideAndDeleteButtons();
 
     void setWaveformWidth(int width);
+
+    // Automatic unit sorter whose units are shown as colored ticks in the spike rasters (display only).
+    void setSpikeClusterStore(SpikeClusterStore* store);
 
     YScaleUsed loadWaveformData(WaveformFifo* waveformFifo);
     YScaleUsed loadWaveformDataFromMemory(WaveformFifo* waveformFifo, int startTime, bool loadAll = false);
@@ -103,8 +109,13 @@ public:
 public slots:
     void updateFromState();
 
+private slots:
+    void automaticUnitsChanged(const QString& channelName);
+    void rasterColoringChanged();
+
 private:
     QStringList digitalOverlaySourceNames() const;
+    QPointer<SpikeClusterStore> clusterStore;
     ControllerInterface* controllerInterface;
     SystemState* state;
 

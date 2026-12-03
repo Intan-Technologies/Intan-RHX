@@ -31,6 +31,7 @@
 #ifndef WAVEFORMDISPLAYMANAGER_H
 #define WAVEFORMDISPLAYMANAGER_H
 
+#include <QElapsedTimer>
 #include <map>
 #include <string>
 #include "minmax.h"
@@ -40,6 +41,7 @@
 const float ScaleFactorY = 10.0F;
 
 class Channel;
+class SpikeClusterStore;
 
 enum YScaleType {
     WidebandYScale,
@@ -81,7 +83,9 @@ public:
         hasStimFlags(false),
         isRaster(false),
         isDigital(false),
-        yScaleType(UnknownYScale)
+        yScaleType(UnknownYScale),
+        unitMaskActive(false),
+        unitTailPending(false)
     {}
 
     // Internal state
@@ -91,6 +95,9 @@ public:
     YScaleType yScaleType;
     bool hasAlreadyLoaded;
     bool isOutOfDate;
+    bool unitMaskActive;   // Rasters only: unitMask may hold nonzero values (ticks are drawn in unit colors).
+    bool unitTailPending;  // Rasters only: the newest zone has spikes that could not be sorted yet.
+    std::string channelName;  // Rasters only: native name of the amplifier channel (the waveform name without "|SPK").
 
     // Data stores: raw y coordinates in sequence
     std::vector<MinMax<float> > yMinMaxData;
@@ -98,6 +105,7 @@ public:
     std::vector<uint16_t> stimFlags;
     std::vector<uint16_t> rasterData;
     std::vector<uint8_t> edgeFlags;  // Digital waveforms only: DigitalEdgeRising/DigitalEdgeFalling per display index
+    std::vector<uint8_t> unitMask;   // Rasters only: RasterUnit... flags of the spikes at each display index
 
     // Data stores: screen coordinates
     std::vector<QLineF> verticalLines;
@@ -119,6 +127,14 @@ public:
                                                                                numRefreshZones = numRefreshZones_;
                                                                                calculateParameters(); }
     void resetAll();
+
+    // Automatic units in spike rasters (display only). To color raster ticks by unit, call beginRasterUnitLoad()
+    // before prepForLoadingNewData() or prepForLoadingOldData(): store is the automatic unit sorter (nullptr = no
+    // unit colors), and validEnd is the number of new samples that may be read from the waveform FIFO (the size of
+    // the display reader's current read request, or zero if there is none). finishLoading() ends the use of store.
+    void beginRasterUnitLoad(SpikeClusterStore* store, int validEnd);
+    // The automatic units of a channel changed (channelName is its native name), or of all channels (empty name).
+    void rasterUnitsChanged(const QString& channelName);
 
     void prepForLoadingNewData();
     void prepForLoadingOldData(int startTime);
@@ -190,6 +206,25 @@ private:
     static const uint8_t DigitalEdgeRising = 0x01u;
     static const uint8_t DigitalEdgeFalling = 0x02u;
 
+    // Flags in WaveformDisplayDataStore::unitMask: what the spikes at one display index were sorted as.
+    static const uint8_t RasterUnitMask = 0x0fu;      // Bit (u - 1) is set if a spike of unit u is present.
+    static const uint8_t RasterUnitUnsorted = 0x10u;  // A spike that belongs to no unit.
+    static const uint8_t RasterUnitNeutral = 0x20u;   // A spike that was not sorted (drawn in the channel color).
+    static const uint8_t RasterUnitPending = 0x40u;   // A spike that cannot be sorted until more data has arrived.
+    static const int NumRasterUnitColors = 6;         // Units 1 ... 4, unsorted, channel color.
+    static const int RasterDrawnRefreshes = 30;       // Refreshes for which a raster counts as 'on screen' after it is drawn.
+
+    // State of the automatic units in rasters. Valid from beginRasterUnitLoad() until finishLoading(), which are
+    // called around the (const) load functions; hence mutable.
+    mutable SpikeClusterStore* clusterStore;
+    mutable int rasterUnitValidEnd;
+    mutable qint64 rasterUnitBudgetNsec;
+    mutable qint64 rasterUnitUsedNsec;
+    mutable unsigned int rasterUnitCounter;
+    mutable bool rasterUnitBudgetExhausted;
+    int rasterDrawnCountdown;  // Greater than zero if a raster was drawn recently.
+    std::vector<QLineF> rasterUnitLines[NumRasterUnitColors];  // Scratch space for drawRasterUnits().
+
     const QColor StimColor = QColor(255, 155, 155);
     const QColor ComplianceLimitColor = QColor(255, 0, 0);
     const QColor AmpSettleColor = QColor(255, 255, 215);
@@ -202,7 +237,13 @@ private:
     void getMinMaxData(MinMax<float> &init, QVector<double> &ampData, int timeIndex, int samples) const;
 
     void loadDataSegment(const WaveformFifo* waveformFifo, const QString& waveName,  WaveformDisplayDataStore* ds,
-                         int displayStartPos, int displayEndPos, int startTime) const;
+                         int displayStartPos, int displayEndPos, int startTime, bool newestZone = false) const;
+    void loadRasterUnitSegment(const WaveformFifo* waveformFifo, WaveformDisplayDataStore* ds, int displayStartPos,
+                               int displayEndPos, int startTime, bool newestZone, bool pendingOnly) const;
+    void resolveRasterUnitTail(const WaveformFifo* waveformFifo, WaveformDisplayDataStore* ds) const;
+    void clearRasterUnits(WaveformDisplayDataStore* ds) const;
+    void drawRasterUnits(QPainter &painter, const WaveformDisplayDataStore* ds, int first, int last, float x, float xStep,
+                         int yTop, int yBottom, const QColor& color);
 
     void loadDataSegmentDirect(QVector<double> &ampData, WaveformDisplayDataStore* ds);
     void loadDigitalEdgeSegment(const WaveformFifo* waveformFifo, const float* waveform, WaveformDisplayDataStore* ds,

@@ -143,6 +143,7 @@ SpikeClusterStore::SpikeClusterStore(SystemState* state_, QObject *parent) :
     numModels(0),
     numCollecting(0),
     nextJobId(1),
+    colorRastersEnabled(true),
     samplesPrePeak(0),
     samplesPostPeak(0),
     searchSamples(0),
@@ -242,6 +243,13 @@ void SpikeClusterStore::clear(const std::string& channelName)
     recount();
     if (hadModel) emit unitsChanged(QString::fromStdString(channelName));
     emit statusChanged(QString::fromStdString(channelName));
+}
+
+void SpikeClusterStore::setColorRasters(bool enabled)
+{
+    if (colorRastersEnabled == enabled) return;
+    colorRastersEnabled = enabled;
+    emit colorRastersChanged();
 }
 
 bool SpikeClusterStore::hasModel(const std::string& channelName) const

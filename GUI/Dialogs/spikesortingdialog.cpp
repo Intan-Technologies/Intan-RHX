@@ -291,13 +291,15 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     discriminatorGroup->setLayout(discriminatorColumn);
 
     // Automatic unit controls. Like the boxes, automatic units only color the Spike Scope traces and feed the ISI
-    // and PSTH tools; they never affect recorded data. Models are not saved; the options below are remembered.
+    // and PSTH tools; unlike them, they can also color the spike rasters of the main display. They never affect
+    // recorded data. Models are not saved; the options below are remembered.
     const QString AutomaticToolTip =
             tr("Sort this channel's spikes into up to 4 units automatically. Train collects spikes while running ") +
             tr("(up to 1500, fewer on slowly firing channels), reduces their waveforms to three principal components, ") +
             tr("and groups them into clusters; every later spike is then assigned to the nearest cluster, or left ") +
             tr("unsorted if it is far from all of them. The model is fixed once trained: use Retrain if the waveforms ") +
-            tr("drift. While a channel has a model, it is used instead of that channel's boxes. ") +
+            tr("drift. While a channel has a model, it is used instead of that channel's boxes, and by the ISI and ") +
+            tr("PSTH tools. ") +
             tr("This is a monitoring aid, not spike sorting for analysis. It does not change spike detection, audio, ") +
             tr("TCP output, or recorded data, and models are not saved.");
 
@@ -330,6 +332,15 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     automaticHashCheckBox->setEnabled(automaticUnitsComboBox->currentIndex() == 0);  // Only used with Auto.
     connect(automaticHashCheckBox, SIGNAL(clicked(bool)), this, SLOT(automaticUnitsOptionsChanged()));
 
+    colorRastersCheckBox = new QCheckBox(tr("Color Rasters"), this);
+    colorRastersCheckBox->setChecked(settings.value("spikeScopeAutomaticUnits/colorRasters", true).toBool());
+    colorRastersCheckBox->setToolTip(tr("In the main display, draw the spike raster (SPK) ticks of channels that have a ") +
+                                     tr("model in the color of their unit: gray for spikes that belong to no unit, and ") +
+                                     tr("the channel's own color for spikes that were not sorted (likely artifacts, and ") +
+                                     tr("spikes skipped because the computer was busy). Applies to all channels."));
+    connect(colorRastersCheckBox, SIGNAL(toggled(bool)), this, SLOT(toggleColorRasters(bool)));
+    discriminatorStore->clusters()->setColorRasters(colorRastersCheckBox->isChecked());
+
     scatterCheckBox = new QCheckBox(tr("Show Scatter"), this);
     scatterCheckBox->setChecked(settings.value("spikeScopeAutomaticUnits/showScatter", false).toBool());
     scatterCheckBox->setToolTip(tr("Show this channel's spikes in principal component space, colored by unit"));
@@ -352,6 +363,7 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     automaticRow1->addSpacing(10);
     automaticRow1->addWidget(automaticHashCheckBox);
     automaticRow1->addStretch(1);
+    automaticRow1->addWidget(colorRastersCheckBox);
     automaticRow1->addWidget(scatterCheckBox);
 
     QVBoxLayout *automaticColumn = new QVBoxLayout;
@@ -952,6 +964,13 @@ void SpikeSortingDialog::automaticUnitsOptionsChanged()
     settings.setValue("spikeScopeAutomaticUnits/units", automaticUnitsComboBox->currentIndex());
     settings.setValue("spikeScopeAutomaticUnits/ignoreThresholdCluster", automaticHashCheckBox->isChecked());
     automaticHashCheckBox->setEnabled(automaticUnitsComboBox->currentIndex() == 0);  // Only used with Auto.
+}
+
+void SpikeSortingDialog::toggleColorRasters(bool enabled)
+{
+    QSettings settings;
+    settings.setValue("spikeScopeAutomaticUnits/colorRasters", enabled);
+    discriminatorStore->clusters()->setColorRasters(enabled);
 }
 
 void SpikeSortingDialog::toggleScatter(bool show)

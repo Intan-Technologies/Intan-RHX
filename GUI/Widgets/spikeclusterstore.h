@@ -149,12 +149,22 @@ public:
     Phase phase(const std::string& channelName) const;
     QString statusText(const std::string& channelName) const;
 
+    // Option, for all channels: show units as colored ticks in the spike rasters of the main display.
+    bool colorRasters() const { return colorRastersEnabled; }
+    void setColorRasters(bool enabled);
+
+    // True while the sorter has paused itself because the software buffer is filling. classifyAt() then
+    // returns NotClassifiable for every spike.
+    bool paused() const { return busy; }
+
     // Scatter plot data of a channel: its training spikes, then the spikes reported by appendScatter().
     // Returns nullptr if the channel has no model. serial changes whenever the points change.
     const std::vector<SpikeClusterPoint>* scatterPoints(const std::string& channelName, int& serial) const;
 
     // --- Everything below is called from the display loop only (GUI thread, between the display reader's
-    // --- requestReadNewData() and freeOldData()), with timeIndex values as WaveformFifo uses them.
+    // --- requestReadNewData() and freeOldData()), with timeIndex values as WaveformFifo uses them. The one
+    // --- exception is the main display, which also loads waveforms from the FIFO's memory while stopped; it
+    // --- then passes validEnd = 0 to classifyAt(), since there is no new data to read.
 
     // Call once per display-loop iteration: collects training spikes and tracks the software buffer level.
     void update(const WaveformFifo* waveformFifo, int numSamples);
@@ -192,6 +202,7 @@ public:
 signals:
     void unitsChanged(const QString& channelName);   // A channel's model was created, replaced, or removed.
     void statusChanged(const QString& channelName);  // statusText() of a channel changed.
+    void colorRastersChanged();                      // colorRasters() changed.
 
 public slots:
     void rescanFinished();  // Channels may have gone: drop the models that refer to missing channels.
@@ -242,6 +253,7 @@ private:
     int numModels;
     int numCollecting;
     int nextJobId;
+    bool colorRastersEnabled;
 
     // Feature window, in samples (set from the sample rate; all zero if the sample rate is too low).
     int samplesPrePeak;

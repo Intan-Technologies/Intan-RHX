@@ -30,6 +30,7 @@
 
 #include "signalsources.h"
 #include "channel.h"
+#include "spikeclusterstore.h"
 #include "multicolumndisplay.h"
 
 MultiColumnDisplay::MultiColumnDisplay(ControllerInterface* controllerInterface_, SystemState *state_, QWidget *parent) :
@@ -310,8 +311,36 @@ void MultiColumnDisplay::setWaveformWidth(int width)
     waveformManager->setMaxWidthInPixels(width);
 }
 
+void MultiColumnDisplay::setSpikeClusterStore(SpikeClusterStore* store)
+{
+    if (clusterStore) disconnect(clusterStore.data(), nullptr, this, nullptr);
+    clusterStore = store;
+    if (store) {
+        connect(store, SIGNAL(unitsChanged(QString)), this, SLOT(automaticUnitsChanged(QString)));
+        connect(store, SIGNAL(colorRastersChanged()), this, SLOT(rasterColoringChanged()));
+    }
+}
+
+// A channel's automatic units were created, replaced, or removed: its raster ticks have to be colored again.
+void MultiColumnDisplay::automaticUnitsChanged(const QString& channelName)
+{
+    waveformManager->rasterUnitsChanged(channelName);
+    if (!state->running) {
+        for (int i = 0; i < numColumns(); ++i) {
+            displayColumns[i]->updateNow();
+        }
+    }
+}
+
+void MultiColumnDisplay::rasterColoringChanged()
+{
+    automaticUnitsChanged(QString());  // All rasters.
+}
+
 YScaleUsed MultiColumnDisplay::loadWaveformData(WaveformFifo* waveformFifo)
 {
+    // This is called with a display read request of getSamplesPerRefresh() samples in progress.
+    waveformManager->beginRasterUnitLoad(clusterStore.data(), waveformManager->getSamplesPerRefresh());
     waveformManager->prepForLoadingNewData();
     for (int i = 0; i < numColumns(); ++i) {
         displayColumns[i]->loadWaveformData(waveformFifo);
@@ -327,6 +356,10 @@ YScaleUsed MultiColumnDisplay::loadWaveformData(WaveformFifo* waveformFifo)
 
 YScaleUsed MultiColumnDisplay::loadWaveformDataFromMemory(WaveformFifo* waveformFifo, int startTime, bool loadAll)
 {
+    // While running (triggered display), this is called with a display read request in progress, as above. When
+    // rewinding or fast forwarding through memory after stopping, there is no new data to read.
+    const bool readInProgress = state->running && !state->sweeping;
+    waveformManager->beginRasterUnitLoad(clusterStore.data(), readInProgress ? waveformManager->getSamplesPerRefresh() : 0);
     waveformManager->prepForLoadingOldData(startTime);
     for (int i = 0; i < numColumns(); ++i) {
         displayColumns[i]->loadWaveformDataFromMemory(waveformFifo, startTime, loadAll);

@@ -107,6 +107,7 @@ private slots:
     void trainAutomaticUnits();
     void clearAutomaticUnits();
     void automaticUnitsOptionsChanged();
+    void toggleColorRasters(bool enabled);
     void toggleScatter(bool show);
     void automaticUnitsStatusChanged(const QString& nativeChannelName);
     void automaticUnitsModelChanged(const QString& nativeChannelName);
@@ -187,6 +188,7 @@ private:
     QPushButton *automaticClearButton;
     QComboBox *automaticUnitsComboBox;
     QCheckBox *automaticHashCheckBox;
+    QCheckBox *colorRastersCheckBox;
     QCheckBox *scatterCheckBox;
     QLabel *automaticStatusLabel;
     SpikeClusterScatter *scatterPlot;

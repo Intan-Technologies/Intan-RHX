@@ -271,6 +271,7 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
     }
 
     multiColumnDisplay = new MultiColumnDisplay(controllerInterface, state, this);
+    multiColumnDisplay->setSpikeClusterStore(discriminatorStore->clusters());
     controllerInterface->setDisplay(multiColumnDisplay);
 
     if (state->testMode->getValue()) {
