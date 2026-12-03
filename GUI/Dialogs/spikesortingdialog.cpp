@@ -33,13 +33,16 @@
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
+#include "spikeclusterstore.h"
+#include "spikeclusterscatter.h"
 #include "spikesortingdialog.h"
 
 SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface* controllerInterface_,
                                         SpikeDiscriminatorStore* discriminatorStore_, QWidget *parent) :
     QDialog(parent),
     state(state_),
-    controllerInterface(controllerInterface_)
+    controllerInterface(controllerInterface_),
+    discriminatorStore(discriminatorStore_)
 {
     setAcceptDrops(true);
     connect(state, SIGNAL(stateChanged()), this, SLOT(updateFromState()));
@@ -287,6 +290,77 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     discriminatorGroup->setToolTip(DiscriminatorToolTip);
     discriminatorGroup->setLayout(discriminatorColumn);
 
+    // Automatic unit controls. Like the boxes, automatic units only color the Spike Scope traces and feed the ISI
+    // and PSTH tools; they never affect recorded data. Models are not saved; the options below are remembered.
+    const QString AutomaticToolTip =
+            tr("Sort this channel's spikes into up to 4 units automatically. Train collects spikes while running ") +
+            tr("(up to 1500, fewer on slowly firing channels), reduces their waveforms to three principal components, ") +
+            tr("and groups them into clusters; every later spike is then assigned to the nearest cluster, or left ") +
+            tr("unsorted if it is far from all of them. The model is fixed once trained: use Retrain if the waveforms ") +
+            tr("drift. While a channel has a model, it is used instead of that channel's boxes. ") +
+            tr("This is a monitoring aid, not spike sorting for analysis. It does not change spike detection, audio, ") +
+            tr("TCP output, or recorded data, and models are not saved.");
+
+    automaticTrainButton = new QPushButton(tr("Train"), this);
+    automaticTrainButton->setToolTip(tr("Collect spikes on this channel and fit a model (Cancel while collecting). ") +
+                                     tr("An existing model stays in use until the new one is ready."));
+    connect(automaticTrainButton, SIGNAL(clicked(bool)), this, SLOT(trainAutomaticUnits()));
+
+    automaticClearButton = new QPushButton(tr("Clear"), this);
+    automaticClearButton->setToolTip(tr("Remove this channel's model; its boxes, if any, are used again"));
+    connect(automaticClearButton, SIGNAL(clicked(bool)), this, SLOT(clearAutomaticUnits()));
+
+    automaticUnitsComboBox = new QComboBox(this);
+    automaticUnitsComboBox->addItem(tr("Auto"));
+    for (int units = 1; units <= SpikeDiscriminator::NumUnits; ++units) {
+        automaticUnitsComboBox->addItem(QString::number(units));
+    }
+    automaticUnitsComboBox->setCurrentIndex(qBound(0, settings.value("spikeScopeAutomaticUnits/units", 0).toInt(),
+                                                   SpikeDiscriminator::NumUnits));
+    automaticUnitsComboBox->setToolTip(tr("Number of units to look for at the next Train. Auto chooses it from the data; ") +
+                                       tr("pick a number if Auto splits one unit or merges two."));
+    connect(automaticUnitsComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(automaticUnitsOptionsChanged()));
+
+    automaticHashCheckBox = new QCheckBox(tr("Ignore Threshold Clusters"), this);
+    automaticHashCheckBox->setChecked(settings.value("spikeScopeAutomaticUnits/ignoreThresholdCluster", true).toBool());
+    automaticHashCheckBox->setToolTip(tr("With Units set to Auto and a detection threshold within about 5 noise standard ") +
+                                      tr("deviations, leave clusters of spikes that barely cross the threshold unsorted ") +
+                                      tr("(they are usually background activity, not units). A channel with nothing else ") +
+                                      tr("then has no units. Applies at the next Train."));
+    automaticHashCheckBox->setEnabled(automaticUnitsComboBox->currentIndex() == 0);  // Only used with Auto.
+    connect(automaticHashCheckBox, SIGNAL(clicked(bool)), this, SLOT(automaticUnitsOptionsChanged()));
+
+    scatterCheckBox = new QCheckBox(tr("Show Scatter"), this);
+    scatterCheckBox->setChecked(settings.value("spikeScopeAutomaticUnits/showScatter", false).toBool());
+    scatterCheckBox->setToolTip(tr("Show this channel's spikes in principal component space, colored by unit"));
+    connect(scatterCheckBox, SIGNAL(toggled(bool)), this, SLOT(toggleScatter(bool)));
+
+    automaticStatusLabel = new QLabel(tr("Off"), this);
+
+    scatterPlot = new SpikeClusterScatter(discriminatorStore->clusters(), this);
+    scatterPlot->setVisible(scatterCheckBox->isChecked());
+
+    connect(discriminatorStore->clusters(), SIGNAL(statusChanged(QString)), this, SLOT(automaticUnitsStatusChanged(QString)));
+    connect(discriminatorStore->clusters(), SIGNAL(unitsChanged(QString)), this, SLOT(automaticUnitsModelChanged(QString)));
+
+    QHBoxLayout *automaticRow1 = new QHBoxLayout;
+    automaticRow1->addWidget(automaticTrainButton);
+    automaticRow1->addWidget(automaticClearButton);
+    automaticRow1->addSpacing(10);
+    automaticRow1->addWidget(new QLabel(tr("Units"), this));
+    automaticRow1->addWidget(automaticUnitsComboBox);
+    automaticRow1->addSpacing(10);
+    automaticRow1->addWidget(automaticHashCheckBox);
+    automaticRow1->addStretch(1);
+    automaticRow1->addWidget(scatterCheckBox);
+
+    QVBoxLayout *automaticColumn = new QVBoxLayout;
+    automaticColumn->addLayout(automaticRow1);
+    automaticColumn->addWidget(automaticStatusLabel);
+    QGroupBox *automaticGroup = new QGroupBox(tr("Automatic Units (PCA clustering, not saved)"), this);
+    automaticGroup->setToolTip(AutomaticToolTip);
+    automaticGroup->setLayout(automaticColumn);
+
     QHBoxLayout *channelRow = new QHBoxLayout;
     channelRow->addWidget(channelName);
     channelRow->addStretch(1);
@@ -385,9 +459,14 @@ SpikeSortingDialog:: SpikeSortingDialog(SystemState* state_, ControllerInterface
     leftColumn->addWidget(loadSpikeSortingParametersButton);
     leftColumn->addWidget(saveSpikeSortingParametersButton);
 
+    QHBoxLayout *plotRow = new QHBoxLayout;
+    plotRow->addWidget(spikePlot, 1);
+    plotRow->addWidget(scatterPlot, 1);
+
     QVBoxLayout *rightColumn = new QVBoxLayout;
-    rightColumn->addWidget(spikePlot, 1);
+    rightColumn->addLayout(plotRow, 1);
     rightColumn->addWidget(discriminatorGroup);
+    rightColumn->addWidget(automaticGroup);
 
     QHBoxLayout *mainLayout = new QHBoxLayout;
     mainLayout->addLayout(leftColumn);
@@ -504,6 +583,9 @@ void SpikeSortingDialog::updateFromState()
     if (suppressionThresholdSpinBox->value() != state->suppressionThreshold->getValue())
         suppressionThresholdSpinBox->setValue(state->suppressionThreshold->getValue());
 
+    scatterPlot->setChannel(state->spikeScopeChannel->getValue().toStdString());
+    updateAutomaticUnitsControls();
+
     updateTitle();
 }
 
@@ -540,9 +622,16 @@ void SpikeSortingDialog::activate()
 
 void SpikeSortingDialog::updateSpikeScope(WaveformFifo *waveformFifo, int numSamples)
 {
+    // The automatic unit sorter collects its training spikes here, also while the window is closed. It does
+    // nothing (and returns at once) unless training was requested on some channel.
+    discriminatorStore->clusters()->update(waveformFifo, numSamples);
+
     // Spike plot is only drawn while visible, but auto threshold (if on) keeps running when the
     // window is closed, since it sets real detection thresholds.
-    if (!isHidden()) spikePlot->updateWaveforms(waveformFifo, numSamples);
+    if (!isHidden()) {
+        spikePlot->updateWaveforms(waveformFifo, numSamples);
+        scatterPlot->refresh();
+    }
     updateAutoThreshold(waveformFifo);
 }
 
@@ -830,6 +919,70 @@ void SpikeSortingDialog::clearAllUnits()
 void SpikeSortingDialog::toggleShowUnsorted(bool show)
 {
     spikePlot->setShowUnsorted(show);
+}
+
+// Train / Retrain starts collecting spikes on the Spike Scope channel; while that is in progress, the same
+// button cancels it. These only set flags in the store: spikes are collected in updateSpikeScope().
+void SpikeSortingDialog::trainAutomaticUnits()
+{
+    const std::string channelName = state->spikeScopeChannel->getValue().toStdString();
+    SpikeClusterStore* clusters = discriminatorStore->clusters();
+    if (clusters->phase(channelName) != SpikeClusterStore::Idle) {
+        clusters->cancelTraining(channelName);
+    } else {
+        SpikeClusterOptions options;
+        options.fixedUnits = automaticUnitsComboBox->currentIndex();  // 0 = Auto
+        options.hashToUnsorted = automaticHashCheckBox->isChecked();
+        clusters->requestTraining(channelName, options);
+    }
+    updateAutomaticUnitsControls();
+    spikePlot->setFocus();
+}
+
+void SpikeSortingDialog::clearAutomaticUnits()
+{
+    discriminatorStore->clusters()->clear(state->spikeScopeChannel->getValue().toStdString());
+    updateAutomaticUnitsControls();
+    spikePlot->setFocus();
+}
+
+void SpikeSortingDialog::automaticUnitsOptionsChanged()
+{
+    QSettings settings;
+    settings.setValue("spikeScopeAutomaticUnits/units", automaticUnitsComboBox->currentIndex());
+    settings.setValue("spikeScopeAutomaticUnits/ignoreThresholdCluster", automaticHashCheckBox->isChecked());
+    automaticHashCheckBox->setEnabled(automaticUnitsComboBox->currentIndex() == 0);  // Only used with Auto.
+}
+
+void SpikeSortingDialog::toggleScatter(bool show)
+{
+    QSettings settings;
+    settings.setValue("spikeScopeAutomaticUnits/showScatter", show);
+    scatterPlot->setVisible(show);
+}
+
+void SpikeSortingDialog::automaticUnitsStatusChanged(const QString& nativeChannelName)
+{
+    if (nativeChannelName == state->spikeScopeChannel->getValue()) updateAutomaticUnitsControls();
+}
+
+void SpikeSortingDialog::automaticUnitsModelChanged(const QString& nativeChannelName)
+{
+    if (nativeChannelName != state->spikeScopeChannel->getValue()) return;
+    updateAutomaticUnitsControls();
+    scatterPlot->update();
+}
+
+void SpikeSortingDialog::updateAutomaticUnitsControls()
+{
+    const std::string channelName = state->spikeScopeChannel->getValue().toStdString();
+    SpikeClusterStore* clusters = discriminatorStore->clusters();
+    QString buttonText = tr("Train");
+    if (clusters->phase(channelName) != SpikeClusterStore::Idle) buttonText = tr("Cancel");
+    else if (clusters->hasModel(channelName)) buttonText = tr("Retrain");
+    if (automaticTrainButton->text() != buttonText) automaticTrainButton->setText(buttonText);
+    const QString status = clusters->statusText(channelName);
+    if (automaticStatusLabel->text() != status) automaticStatusLabel->setText(status);
 }
 
 void SpikeSortingDialog::updateTitle()

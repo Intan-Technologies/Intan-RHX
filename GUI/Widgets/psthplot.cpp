@@ -52,7 +52,7 @@ PSTHPlot::PSTHPlot(SystemState* state_, SpikeDiscriminatorStore* discriminatorSt
     rasterPlotWidth = 1;
     category = SpikeDiscriminator::AllSpikesCategory;
 
-    connect(discriminatorStore, SIGNAL(boxesChanged(QString)), this, SLOT(discriminatorBoxesChanged(QString)));
+    connect(discriminatorStore, SIGNAL(unitsChanged(QString)), this, SLOT(unitDefinitionsChanged(QString)));
 
     image = QImage(size(), QImage::Format_ARGB32_Premultiplied);
 
@@ -131,8 +131,9 @@ void PSTHPlot::setCategory(int category_)
     update();
 }
 
-// Trials recorded so far were classified with the previous boxes, so restart when this channel's boxes change.
-void PSTHPlot::discriminatorBoxesChanged(const QString& channelName)
+// Trials recorded so far were sorted with the previous unit definitions (boxes or automatic model), so restart when
+// this channel's definitions change.
+void PSTHPlot::unitDefinitionsChanged(const QString& channelName)
 {
     if (channelName.toStdString() != waveName) return;
     resetPSTH();
@@ -250,7 +251,7 @@ bool PSTHPlot::updateWaveforms(WaveformFifo* waveformFifo, int numSamples)
 {
     const double tStepMsec = 1000.0 / state->sampleRate->getNumericValue();
     int tBegin, tEnd;
-    if (!classifier.classifyNextWindow(waveformFifo, waveName, discriminatorStore->discriminator(waveName), tStepMsec,
+    if (!classifier.classifyNextWindow(waveformFifo, waveName, discriminatorStore, tStepMsec,
                                        numSamples, tBegin, tEnd, spikeCategories)) return false;
 
     QString triggerChannelName = state->digitalTriggerPSTH->getValueString();

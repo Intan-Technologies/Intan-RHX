@@ -39,6 +39,7 @@
 #include "chargerecoverydialog.h"
 #include "renamechanneldialog.h"
 #include "referenceselectdialog.h"
+#include "spikeclusterstore.h"
 #include "controlwindow.h"
 #include "forkversion.h"
 #include "scrollablemessageboxdialog.h"
@@ -157,8 +158,10 @@ ControlWindow::ControlWindow(SystemState* state_, CommandParser* parser_, Contro
 {
     setAcceptDrops(true);
 
-    // Unit discriminator boxes outlive the Spike Scope, ISI, and PSTH dialogs (which may be deleted and recreated).
-    discriminatorStore = new SpikeDiscriminatorStore(this);
+    // Unit discriminator boxes and automatic unit models outlive the Spike Scope, ISI, and PSTH dialogs (which may
+    // be deleted and recreated). After a rescan, models of channels that no longer exist are dropped.
+    discriminatorStore = new SpikeDiscriminatorStore(state, this);
+    connect(controllerInterface, SIGNAL(rescanFinished()), discriminatorStore->clusters(), SLOT(rescanFinished()));
 
     // For test mode, set removed UI elements to nullptr
     if (state->testMode->getValue()) {

@@ -65,7 +65,7 @@ public:
 
 public slots:
     void updateFromState();
-    void discriminatorBoxesChanged(const QString& channelName);
+    void unitDefinitionsChanged(const QString& channelName);
 
 protected:
     void mouseMoveEvent(QMouseEvent* event) override;

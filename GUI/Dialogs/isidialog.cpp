@@ -49,7 +49,7 @@ ISIDialog::ISIDialog(SystemState *state_, SpikeDiscriminatorStore* discriminator
 
     categoryComboBox = new QComboBox(this);
     SpikeDiscriminator::setupCategoryComboBox(categoryComboBox);
-    categoryComboBox->setToolTip(tr("Spikes to include. Units are defined with boxes in the Spike Scope; ") +
+    categoryComboBox->setToolTip(tr("Spikes to include. Units are defined in the Spike Scope (boxes or automatic units); ") +
                                  tr("all categories are accumulated, so switching keeps the data. ") +
                                  tr("Spikes flagged as likely artifacts are never included."));
     connect(categoryComboBox, SIGNAL(currentIndexChanged(int)), this, SLOT(setCategory(int)));

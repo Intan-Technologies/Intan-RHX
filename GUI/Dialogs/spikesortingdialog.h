@@ -48,6 +48,7 @@ class QTabWidget;
 class QButtonGroup;
 class WaveformFifo;
 class ControllerInterface;
+class SpikeClusterScatter;
 
 class SpikeSortingDialog : public QDialog
 {
@@ -103,10 +104,17 @@ private slots:
     void clearActiveUnit();
     void clearAllUnits();
     void toggleShowUnsorted(bool show);
+    void trainAutomaticUnits();
+    void clearAutomaticUnits();
+    void automaticUnitsOptionsChanged();
+    void toggleScatter(bool show);
+    void automaticUnitsStatusChanged(const QString& nativeChannelName);
+    void automaticUnitsModelChanged(const QString& nativeChannelName);
 
-private:   
+private:
     SystemState* state;
     ControllerInterface* controllerInterface;
+    SpikeDiscriminatorStore* discriminatorStore;
 
     XMLInterface *spikeSettingsInterface;
 
@@ -172,6 +180,18 @@ private:
     QPushButton *clearUnitButton;
     QPushButton *clearAllUnitsButton;
     QCheckBox *showUnsortedCheckBox;
+
+    // Automatic units (display only; see SpikeClusterStore). The buttons act on the Spike Scope channel; each
+    // channel keeps its own model. Options (not models) are remembered between sessions.
+    QPushButton *automaticTrainButton;
+    QPushButton *automaticClearButton;
+    QComboBox *automaticUnitsComboBox;
+    QCheckBox *automaticHashCheckBox;
+    QCheckBox *scatterCheckBox;
+    QLabel *automaticStatusLabel;
+    SpikeClusterScatter *scatterPlot;
+
+    void updateAutomaticUnitsControls();
 
     SpikePlot *spikePlot;
 

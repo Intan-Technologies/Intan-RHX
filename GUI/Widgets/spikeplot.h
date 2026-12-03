@@ -95,6 +95,7 @@ signals:
 
 public slots:
     void updateFromState();
+    void unitDefinitionsChanged(const QString& channelName);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -149,6 +150,8 @@ private:
     bool dragChangedBoxes;  // True once the drag in progress has changed any box (classification used it live).
 
     SpikeDiscriminator& discriminator() const { return discriminatorStore->discriminator(scopeWaveName); }
+    // True if the displayed channel is sorted by an automatic model (which then replaces its boxes).
+    bool automaticUnitsActive() const;
 
     QRect boxScreenRect(const DiscriminatorBox& box) const;
     bool hitTestBox(const QPoint& pos, int& unit, int& index, int& edges) const;

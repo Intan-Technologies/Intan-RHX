@@ -40,12 +40,15 @@
 #include <vector>
 
 class WaveformFifo;
+class SystemState;
+class SpikeClusterStore;
 class QComboBox;
 class QIcon;
 
 // Voltage/time window ("box") unit discriminator. It is used only by the Spike Scope, ISI, and PSTH tools to sort
 // detected spikes into units for display and analysis. It never changes detected spikes, the spike raster, audio,
 // TCP output, or saved recordings. Box definitions are kept in memory only (per channel, for this session).
+// The automatic unit sorter (SpikeClusterStore) is an alternative that produces the same unit numbers and colors.
 
 struct DiscriminatorBox
 {
@@ -85,23 +88,29 @@ struct SpikeDiscriminator
     static void setupCategoryComboBox(QComboBox* comboBox);  // Items in category order, with color swatches.
 };
 
-// Per-channel discriminators shared by the Spike Scope (which edits them) and the ISI and PSTH tools.
+// Per-channel unit definitions shared by the Spike Scope (which edits them) and the ISI and PSTH tools: the box
+// discriminators, and the automatic unit sorter (SpikeClusterStore). A channel that has an automatic model is
+// sorted by that model; otherwise it is sorted by its boxes, if it has any. Both are display-only.
 class SpikeDiscriminatorStore : public QObject
 {
     Q_OBJECT
 public:
-    explicit SpikeDiscriminatorStore(QObject *parent = nullptr) : QObject(parent) {}
+    explicit SpikeDiscriminatorStore(SystemState* state, QObject *parent = nullptr);
 
     SpikeDiscriminator& discriminator(const std::string& channelName) { return discriminators[channelName]; }
+    SpikeClusterStore* clusters() const { return clusterStore; }
 
     // Call when an edit of a channel's boxes is complete (not on every step of a mouse drag).
-    void notifyBoxesChanged(const std::string& channelName) { emit boxesChanged(QString::fromStdString(channelName)); }
+    void notifyBoxesChanged(const std::string& channelName) { emit unitsChanged(QString::fromStdString(channelName)); }
 
 signals:
-    void boxesChanged(const QString& channelName);
+    // The way a channel's spikes are sorted into units changed: its boxes were edited, or its automatic model was
+    // created, replaced, or removed. Statistics accumulated per unit for that channel are no longer comparable.
+    void unitsChanged(const QString& channelName);
 
 private:
     std::map<std::string, SpikeDiscriminator> discriminators;
+    SpikeClusterStore* clusterStore;
 };
 
 // Assigns the detected spikes of one channel to categories, for ISI and PSTH. A spike can be classified only once
@@ -116,10 +125,10 @@ public:
     void reset();
 
     // categories[t - tBegin], for t in [tBegin, tEnd): 0 = no spike or a likely artifact, 1 ... NumUnits = unit,
-    // UnsortedCategory = spike assigned to no unit (always, if the channel has no boxes). Returns false (with all
-    // categories 0) if the channel's spike raster is not available.
+    // UnsortedCategory = spike assigned to no unit (always, if the channel has neither an automatic model nor
+    // boxes). Returns false (with all categories 0) if the channel's spike raster is not available.
     bool classifyNextWindow(WaveformFifo* waveformFifo, const std::string& channelName,
-                            const SpikeDiscriminator& discriminator, double tStepMsec, int numSamples,
+                            SpikeDiscriminatorStore* store, double tStepMsec, int numSamples,
                             int& tBegin, int& tEnd, std::vector<uint8_t>& categories);
 
 private:

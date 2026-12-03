@@ -35,6 +35,7 @@
 #include <QIcon>
 #include <QPixmap>
 #include "waveformfifo.h"
+#include "spikeclusterstore.h"
 #include "spikediscriminator.h"
 
 // True if the snippet, with consecutive samples joined by straight lines, has at least one point inside the box.
@@ -135,6 +136,14 @@ QString SpikeDiscriminator::categoryName(int category)
     return QObject::tr("Unit ") + QString::number(category);
 }
 
+SpikeDiscriminatorStore::SpikeDiscriminatorStore(SystemState* state, QObject *parent) :
+    QObject(parent),
+    clusterStore(nullptr)
+{
+    clusterStore = new SpikeClusterStore(state, this);
+    connect(clusterStore, SIGNAL(unitsChanged(QString)), this, SIGNAL(unitsChanged(QString)));
+}
+
 SpikeCategoryClassifier::SpikeCategoryClassifier() :
     blockStart(0),
     nextSample(0),
@@ -148,10 +157,11 @@ void SpikeCategoryClassifier::reset()
 }
 
 bool SpikeCategoryClassifier::classifyNextWindow(WaveformFifo* waveformFifo, const std::string& channelName,
-                                                 const SpikeDiscriminator& discriminator, double tStepMsec,
+                                                 SpikeDiscriminatorStore* store, double tStepMsec,
                                                  int numSamples, int& tBegin, int& tEnd,
                                                  std::vector<uint8_t>& categories)
 {
+    const SpikeDiscriminator& discriminator = store->discriminator(channelName);
     const int64_t thisBlockStart = blockStart;
     blockStart += numSamples;
     if (!started) {
@@ -171,7 +181,12 @@ bool SpikeCategoryClassifier::classifyNextWindow(WaveformFifo* waveformFifo, con
     uint16_t* spikeRaster = waveformFifo->getDigitalWaveformPointer(channelName + "|SPK");
     if (!spikeRaster) return false;
 
-    bool useBoxes = discriminator.isActive() && waveformFifo->gpuWaveformPresent(channelName + "|HIGH");
+    // An automatic model, if the channel has one, is used instead of its boxes.
+    SpikeClusterStore* clusterStore = store->clusters();
+    SpikeClusterStore::ChannelReader clusterReader;
+    const bool useModel = clusterStore->beginRead(channelName, waveformFifo, clusterReader);
+
+    bool useBoxes = !useModel && discriminator.isActive() && waveformFifo->gpuWaveformPresent(channelName + "|HIGH");
     GpuWaveformAddress waveformAddress{};
     if (useBoxes) {
         waveformAddress = waveformFifo->getGpuWaveformAddress(channelName + "|HIGH");
@@ -182,7 +197,12 @@ bool SpikeCategoryClassifier::classifyNextWindow(WaveformFifo* waveformFifo, con
         uint16_t spikeId = waveformFifo->getDigitalData(WaveformFifo::ReaderDisplay, spikeRaster, t);
         if (spikeId == SpikeIdNoSpike || (spikeId & SpikeIdLikelyArtifact)) continue;
         int category = SpikeDiscriminator::UnsortedCategory;
-        if (useBoxes) {
+        if (useModel) {
+            // The window ends SamplesPostDetect before the end of the block, which is more than the model needs.
+            float scores[SpikeClusterMath::NumScores];
+            const int unit = clusterStore->classifyAt(clusterReader, waveformFifo, t, numSamples, scores);
+            if (unit > 0) category = unit;
+        } else if (useBoxes) {
             // Same snippet as the Spike Scope. Only shortly after memory starts filling is its beginning unavailable;
             // then the snippet starts later, and boxes over the missing part cannot be entered.
             const int first = std::max(t - SpikeDiscriminator::SamplesPreDetect, -numWordsInMemory);

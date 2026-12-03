@@ -31,6 +31,7 @@
 #include <cmath>
 #include "abstractrhxcontroller.h"
 #include "rhxglobals.h"
+#include "spikeclusterstore.h"
 #include "spikeplot.h"
 
 // Scale a color's brightness by value / 255 (spike traces fade with age).
@@ -47,6 +48,7 @@ SpikePlot::SpikePlot(SystemState* state_, SpikeDiscriminatorStore* discriminator
     history(nullptr)
 {
     connect(state, SIGNAL(stateChanged()), this, SLOT(updateFromState()));
+    connect(discriminatorStore, SIGNAL(unitsChanged(QString)), this, SLOT(unitDefinitionsChanged(QString)));
 
     setBackgroundRole(QPalette::Window);
     setAutoFillBackground(true);
@@ -111,6 +113,7 @@ void SpikePlot::setWaveform(const std::string& waveName)
         it = spikeHistoryMap.find(waveName);
     }
     history = it->second;
+    classifySnippets();  // This channel's unit definitions may have changed while another channel was displayed.
 }
 
 QString SpikePlot::getWaveform()
@@ -134,6 +137,20 @@ QSize SpikePlot::sizeHint() const
 
 void SpikePlot::updateFromState()
 {
+    update();
+}
+
+bool SpikePlot::automaticUnitsActive() const
+{
+    return discriminatorStore->clusters()->hasModel(scopeWaveName);
+}
+
+// The displayed channel's boxes were edited, or its automatic model was created, replaced, or removed:
+// relabel the spikes already in the scope.
+void SpikePlot::unitDefinitionsChanged(const QString& channelName)
+{
+    if (channelName.toStdString() != scopeWaveName) return;
+    classifySnippets();
     update();
 }
 
@@ -182,9 +199,11 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
             }
         }
 
-        // Draw current spike waveforms. With no discriminator boxes on this channel, colors are as before. With boxes,
-        // non-artifact spikes are drawn in their unit's color, or dim gray if unsorted; artifacts stay blue.
-        const bool discriminatorActive = discriminator().isActive();
+        // Draw current spike waveforms. With no unit definitions on this channel, colors are as before. With an
+        // automatic model or boxes, non-artifact spikes are drawn in their unit's color, or dim gray if unsorted;
+        // artifacts stay blue.
+        const bool automaticActive = automaticUnitsActive();
+        const bool discriminatorActive = automaticActive || discriminator().isActive();
         length = (int) history->snippets.size();
         for (int i = 0; i < length; ++i) {
             double time = -samplesPreDetect * tStepMsec;
@@ -217,10 +236,15 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
             }
         }
 
-        // Draw discriminator boxes. In draw-boxes mode, the active unit's boxes are drawn thicker.
+        // Draw discriminator boxes. In draw-boxes mode, the active unit's boxes are drawn thicker. While an
+        // automatic model sorts this channel, its boxes are not in use, and are drawn dim and dotted.
         painter.setBrush(Qt::NoBrush);
         for (int unit = 1; unit <= SpikeDiscriminator::NumUnits; ++unit) {
             QPen pen(SpikeDiscriminator::unitColor(unit));
+            if (automaticActive) {
+                pen.setColor(fadedColor(SpikeDiscriminator::unitColor(unit), 110));
+                pen.setStyle(Qt::DotLine);
+            }
             pen.setWidth((drawBoxesMode && unit == activeUnit) ? 2 : 1);
             painter.setPen(pen);
             for (const DiscriminatorBox& box : discriminator().boxes[unit - 1]) {
@@ -335,8 +359,10 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
     painter.drawText(scopeFrame.left() + 6, scopeFrame.top() + 5, textBoxWidth, textBoxHeight,
                      Qt::AlignLeft | Qt::AlignTop, rmsText);
 
-    // Write the number of non-artifact spikes now in the scope assigned to each unit that has boxes, and unsorted.
-    if (history && discriminator().isActive()) {
+    // Write the number of non-artifact spikes now in the scope assigned to each unit in use (a unit of the
+    // automatic model, or else a unit that has boxes), and unsorted.
+    const bool automaticUnits = automaticUnitsActive();
+    if (history && (automaticUnits || discriminator().isActive())) {
         int counts[SpikeDiscriminator::NumUnits + 1] = {};
         for (int unitId : history->unitIds) {
             if (unitId >= 0 && unitId <= SpikeDiscriminator::NumUnits) ++counts[unitId];
@@ -347,7 +373,11 @@ void SpikePlot::paintEvent(QPaintEvent * /* event */)
         for (int unit = 1; unit <= SpikeDiscriminator::NumUnits + 1; ++unit) {
             QString text;
             if (unit <= SpikeDiscriminator::NumUnits) {
-                if (discriminator().boxes[unit - 1].empty()) continue;
+                if (automaticUnits) {
+                    if (!discriminatorStore->clusters()->unitUsed(scopeWaveName, unit)) continue;
+                } else if (discriminator().boxes[unit - 1].empty()) {
+                    continue;
+                }
                 text = "U" + QString::number(unit) + ": " + QString::number(counts[unit]);
                 painter.setPen(SpikeDiscriminator::unitColor(unit));
             } else {
@@ -594,6 +624,13 @@ bool SpikePlot::updateWaveforms(WaveformFifo* waveformFifo, int numSamples)
     }
     bool showArtifacts = state->artifactsShown->getValue();
     int numSpikesDisplayed = (int) state->numSpikesDisplayed->getNumericValue();
+
+    // An automatic model, if this channel has one, is used instead of its boxes. Every spike handled below has
+    // samplesPostDetect samples after it in this block, which is more than the model needs.
+    SpikeClusterStore* clusterStore = discriminatorStore->clusters();
+    SpikeClusterStore::ChannelReader clusterReader;
+    const bool useModel = clusterStore->beginRead(channel->getNativeNameString(), waveformFifo, clusterReader);
+
     int spikeId;
     for (int t = tStart; t < numSamples - offset; ++t) {
         spikeId = (int) waveformFifo->getDigitalData(WaveformFifo::ReaderDisplay, spikeRaster, t);
@@ -604,8 +641,20 @@ bool SpikePlot::updateWaveforms(WaveformFifo* waveformFifo, int numSamples)
                 for (int i = t - samplesPreDetect; i < t + samplesPostDetect; ++i) {
                     newSnippet[index++] = waveformFifo->getGpuAmplifierData(WaveformFifo::ReaderDisplay, waveformAddress, i);
                 }
-                const int unitId = (spikeId == (int) SpikeIdLikelyArtifact) ? -1 :
-                        discriminator().classify(newSnippet, -samplesPreDetect * tStepMsec, tStepMsec);
+                int unitId;
+                if (spikeId == (int) SpikeIdLikelyArtifact) {
+                    unitId = -1;
+                } else if (useModel) {
+                    float scores[SpikeClusterMath::NumScores];
+                    unitId = clusterStore->classifyAt(clusterReader, waveformFifo, t, numSamples, scores);
+                    if (unitId == SpikeClusterStore::NotClassifiable) {
+                        unitId = 0;
+                    } else {
+                        clusterStore->appendScatter(clusterReader, scores, unitId);
+                    }
+                } else {
+                    unitId = discriminator().classify(newSnippet, -samplesPreDetect * tStepMsec, tStepMsec);
+                }
                 history->snippets.push_back(newSnippet);
                 history->spikeIds.push_back(spikeId);
                 history->unitIds.push_back(unitId);
@@ -768,16 +817,30 @@ QPointF SpikePlot::realPointFromScreen(const QPoint& pos) const
                    qBound(ct.yMinReal(), ct.realYFromScreenY(pos.y()), ct.yMaxReal()));
 }
 
-// Reclassify every snippet in the displayed channel's history (after its boxes change).
+// Reclassify every snippet in the displayed channel's history (after its boxes or its automatic model change).
+// This uses only the stored snippets, so it reads no waveform data and can run at any time.
 void SpikePlot::classifySnippets()
 {
     if (!history) return;
     const double t0Msec = -samplesPreDetect * tStepMsec;
     const SpikeDiscriminator& d = discriminator();
+    SpikeClusterStore* clusterStore = discriminatorStore->clusters();
+    const bool useModel = clusterStore->hasModel(scopeWaveName);
     history->unitIds.resize(history->snippets.size());
     for (int i = 0; i < (int) history->snippets.size(); ++i) {
-        history->unitIds[i] = (history->spikeIds[i] == (int) SpikeIdLikelyArtifact) ? -1 :
-                d.classify(history->snippets[i], t0Msec, tStepMsec);
+        int unitId;
+        if (history->spikeIds[i] == (int) SpikeIdLikelyArtifact) {
+            unitId = -1;
+        } else if (useModel) {
+            float scores[SpikeClusterMath::NumScores];
+            const std::vector<float>& snippet = history->snippets[i];
+            unitId = clusterStore->classifySnippet(scopeWaveName, snippet.data(), (int) snippet.size(),
+                                                   samplesPreDetect, scores);
+            if (unitId == SpikeClusterStore::NotClassifiable) unitId = 0;
+        } else {
+            unitId = d.classify(history->snippets[i], t0Msec, tStepMsec);
+        }
+        history->unitIds[i] = unitId;
     }
 }
 

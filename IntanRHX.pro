@@ -127,6 +127,9 @@ SOURCES += main.cpp \
     GUI/Widgets/scrollbar.cpp \
     GUI/Widgets/smartspinbox.cpp \
     GUI/Widgets/spikegradient.cpp \
+    GUI/Widgets/spikeclustermath.cpp \
+    GUI/Widgets/spikeclusterscatter.cpp \
+    GUI/Widgets/spikeclusterstore.cpp \
     GUI/Widgets/spikediscriminator.cpp \
     GUI/Widgets/spikeplot.cpp \
     GUI/Widgets/statusbars.cpp \
@@ -251,6 +254,9 @@ HEADERS += \
     GUI/Widgets/scrollbar.h \
     GUI/Widgets/smartspinbox.h \
     GUI/Widgets/spikegradient.h \
+    GUI/Widgets/spikeclustermath.h \
+    GUI/Widgets/spikeclusterscatter.h \
+    GUI/Widgets/spikeclusterstore.h \
     GUI/Widgets/spikediscriminator.h \
     GUI/Widgets/spikeplot.h \
     GUI/Widgets/statusbars.h \

@@ -67,7 +67,7 @@ ISIPlot::ISIPlot(SystemState* state_, SpikeDiscriminatorStore* discriminatorStor
         timeScaleISI[t] = 1000.0F * (float) t / (float) state->sampleRate->getNumericValue();
     }
 
-    connect(discriminatorStore, SIGNAL(boxesChanged(QString)), this, SLOT(discriminatorBoxesChanged(QString)));
+    connect(discriminatorStore, SIGNAL(unitsChanged(QString)), this, SLOT(unitDefinitionsChanged(QString)));
 
     image = QImage(size(), QImage::Format_ARGB32_Premultiplied);
 
@@ -121,8 +121,9 @@ void ISIPlot::setCategory(int category_)
     update();
 }
 
-// Spikes counted so far were classified with the previous boxes, so restart when this channel's boxes change.
-void ISIPlot::discriminatorBoxesChanged(const QString& channelName)
+// Spikes counted so far were sorted with the previous unit definitions (boxes or automatic model), so restart when
+// this channel's definitions change.
+void ISIPlot::unitDefinitionsChanged(const QString& channelName)
 {
     if (channelName.toStdString() != waveName) return;
     resetISI();
@@ -240,7 +241,7 @@ bool ISIPlot::updateWaveforms(WaveformFifo *waveformFifo, int numSamples)
 {
     const double tStepMsec = 1000.0 / state->sampleRate->getNumericValue();
     int tBegin, tEnd;
-    if (!classifier.classifyNextWindow(waveformFifo, waveName, discriminatorStore->discriminator(waveName), tStepMsec,
+    if (!classifier.classifyNextWindow(waveformFifo, waveName, discriminatorStore, tStepMsec,
                                        numSamples, tBegin, tEnd, spikeCategories)) return false;
 
     bool foundNewSpikes = false;
